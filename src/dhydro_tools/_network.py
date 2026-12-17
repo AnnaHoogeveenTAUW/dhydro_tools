@@ -7,6 +7,10 @@ from pyproj.exceptions import CRSError
 from shapely.geometry import LineString, Point
 
 
+class MissingSourceCRS(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class Branch:
     branch_id: str
@@ -319,7 +323,7 @@ def _read_crs(dataset, spatial_variables, requested, *, required=True):
     explicit = CRS.from_user_input(requested) if requested is not None else None
     if not source_crs:
         if explicit is None and required:
-            raise ValueError("source CRS is unknown; supply crs= or --crs")
+            raise MissingSourceCRS("source CRS is unknown; supply crs= or --crs")
         return explicit
     original = source_crs[0]
     if any(not original.equals(other, ignore_axis_order=True) for other in source_crs[1:]):

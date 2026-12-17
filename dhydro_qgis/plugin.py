@@ -320,9 +320,11 @@ class DHydroPlugin:
         box = QMessageBox(self.iface.mainWindow())
         box.setWindowTitle(f"{TITLE} — {title}")
         box.setTextFormat(Qt.PlainText)
-        warning = error or status in {"Invalid", "Occupied", "Unavailable", "Ambiguous"}
+        warnings = [item["message"] for item in report.get("diagnostics", [])
+                    if item.get("category") == "warning"]
+        warning = warnings or error or status in {"Invalid", "Occupied", "Unavailable", "Ambiguous"}
         box.setIcon(QMessageBox.Warning if warning else QMessageBox.Information)
-        box.setText(error or status)
+        box.setText(error or (warnings[0] if warnings else status))
         details = diagnostic_text(report)
         if details:
             box.setDetailedText(details)

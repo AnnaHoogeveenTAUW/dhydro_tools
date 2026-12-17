@@ -97,8 +97,16 @@ def quote(identifier):
     return '"' + identifier.replace('"', '""') + '"'
 
 
+def _connect_readonly(path):
+    uri = path.as_uri()
+    # Keep the UNC server in the file path and use an empty SQLite URI authority.
+    if not uri.startswith("file:///"):
+        uri = "file:////" + uri.removeprefix("file://")
+    return sqlite3.connect(uri + "?mode=ro", uri=True)
+
+
 def tables(path):
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(_connect_readonly(path)) as db:
         return [r[0] for r in db.execute(
             "SELECT table_name FROM gpkg_contents WHERE table_name != 'layer_styles' ORDER BY table_name"
         )]
@@ -180,7 +188,7 @@ def _relation_fields(layer, layers):
 
 def _key_rows(root, layer, fields):
     columns = ", ".join(quote(k) for k in fields)
-    with closing(sqlite3.connect((root / layer["product"]).as_uri() + "?mode=ro", uri=True)) as db:
+    with closing(_connect_readonly(root / layer["product"])) as db:
         rows = db.execute(f"SELECT {columns} FROM {quote(layer['name'])}")
         for row in rows:
             if len(fields) == 2:

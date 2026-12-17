@@ -8,7 +8,7 @@ from netCDF4 import Dataset
 
 from ._map import computational_topologies, index_origin, mesh_description, mesh_variable, variable
 from ._mesh_geometry import MeshGeometry, _identifier, _read_xy
-from ._network import _mesh_topology, _mesh_xy, _read_branches, _read_crs, _read_nodes
+from ._network import MissingSourceCRS, _mesh_topology, _mesh_xy, _read_branches, _read_crs, _read_nodes
 
 
 def read_model_network(path, crs=None):
@@ -33,6 +33,8 @@ def read_model_network(path, crs=None):
             nodes = _read_nodes(dataset, mesh1d, node_xy, branches, source_crs) if has_1d else []
             faces = _read_faces(geometry, height) if geometry is not None else None
             links = _read_links(dataset, mesh1d, nodes, geometry, faces, source_crs)
+    except MissingSourceCRS as error:
+        raise MissingSourceCRS(f"Network {path}: {error}") from error
     except (OSError, ValueError) as error:
         raise ValueError(f"Network {path}: {error}") from error
     return branches, nodes, source_crs, faces, links, has_1d

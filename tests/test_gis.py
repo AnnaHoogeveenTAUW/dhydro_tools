@@ -8,15 +8,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import closing, redirect_stdout
-from pathlib import Path
+from contextlib import closing, redirect_stderr, redirect_stdout
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 from netCDF4 import Dataset
 from test_export import write_mesh2d, write_network
 from test_time_series import _hydraulic_history, _hydraulic_map
 
-from dhydro_tools import gis
+from dhydro_tools import _gis_manifest as catalog, gis
 from dhydro_tools._gis_cli import main
 from dhydro_tools._gis_publish import locked, recover
 from dhydro_tools._revision import build_revision
@@ -62,6 +62,94 @@ class GISExportTest(unittest.TestCase):
         )
         config.write_text(f'<dimrConfig xmlns="http://schemas.deltares.nl/dimr">{declarations}</dimrConfig>')
         return config
+
+    def test_dimr_export_reads_mdu_with_newer_fm_keywords(self):
+        config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name))
+        with self.mdu.open("a", encoding="utf-8") as mdu:
+            mdu.write("[Numerics]\nmaxitverticalforester = 2\n"
+                      "[Physics]\nsalinityDependentFreezingPoint = 1\n"
+                      "[Wind]\nrhoWaterInWindStress = 1\n")
+        original = self.mdu.read_bytes()
+
+        with redirect_stdout(io.StringIO()) as output:
+            exit_code = main(["export", str(config), str(self.out), "--json"])
+        report = json.loads(output.getvalue())
+        self.assertEqual(exit_code, 0, report["diagnostics"])
+        self.assertTrue((self.out / "model/fm-fm0.gpkg").is_file())
+        self.assertEqual(gis.validate(self.out)["status"], "current")
+        self.assertEqual(self.mdu.read_bytes(), original)
+
+    def test_export_still_rejects_unknown_mdu_keywords(self):
+        with self.mdu.open("a", encoding="utf-8") as mdu:
+            mdu.write("[Numerics]\nmaxitverticalforester = 2\nmisspelledKeyword = 1\n")
+
+        with self.assertRaisesRegex(ValueError, r"Unknown keywords.*misspelledkeyword") as error:
+            gis.export(self.mdu, self.out)
+        self.assertNotIn("maxitverticalforester", str(error.exception))
+        self.assertFalse(self.out.exists())
+
+    def test_export_warns_when_defaulting_to_rd_new(self):
+        write_network(self.mdu.with_name("network.nc"), source_crs="unknown")
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
+            exit_code = main(["export", str(self.mdu), str(self.out)])
+        self.assertEqual(exit_code, 0, stderr.getvalue())
+        self.assertIn("warning", stderr.getvalue())
+        self.assertIn("EPSG:28992", stderr.getvalue())
+        manifest = catalog.read(self.out)
+        self.assertEqual(manifest["diagnostics"][0]["code"], "default_crs")
+        self.assertEqual(next(layer["crs"] for layer in manifest["layers"]
+                              if layer["name"] == "branches"), "EPSG:28992")
+
+    def test_export_uses_declared_or_explicit_crs_without_default_warning(self):
+        network = self.mdu.with_name("network.nc")
+        write_network(network, geographic=True, conventional_names=True)
+        with self.assertRaisesRegex(ValueError, "conflicts with source CRS"):
+            gis.export(self.mdu, self.root / "conflict", crs="EPSG:28992")
+        declared = gis.export(self.mdu, self.out)
+        write_network(network, source_crs="unknown")
+        explicit = gis.export(self.mdu, self.root / "explicit", crs="EPSG:32631")
+        for manifest, crs in ((declared, "EPSG:4326"), (explicit, "EPSG:32631")):
+            self.assertNotIn("default_crs", [issue["code"] for issue in manifest["diagnostics"]])
+            self.assertEqual(next(layer["crs"] for layer in manifest["layers"]
+                                  if layer["name"] == "branches"), crs)
+
+    def test_prepare_reports_reused_crs_default_and_accepts_explicit_correction(self):
+        write_network(self.mdu.with_name("network.nc"), source_crs="unknown")
+        self.assertEqual(gis.prepare(self.mdu)["status"], "created")
+        reuse = gis.prepare(self.mdu)
+        self.assertEqual(reuse["status"], "current")
+        self.assertIn("default_crs", [issue["code"] for issue in reuse["diagnostics"]])
+
+        corrected = gis.prepare(self.mdu, crs="EPSG:32631")
+        self.assertEqual(corrected["status"], "rebuilt")
+        self.assertNotIn("default_crs", [issue["code"] for issue in corrected["diagnostics"]])
+        manifest = catalog.read(Path(corrected["directory"]))
+        self.assertEqual(manifest["options"]["crs"], "EPSG:32631")
+        self.assertEqual(next(layer["crs"] for layer in manifest["layers"]
+                              if layer["name"] == "branches"), "EPSG:32631")
+        self.assertEqual(gis.prepare(self.mdu, crs="EPSG:32631")["status"], "current")
+
+    def test_manifest_geopackage_queries_keep_unc_server_in_the_uri_path(self):
+        path = PureWindowsPath(r"\\server.example\gis share\folder\map #%é.gpkg")
+        layer = {"product": path.name, "name": "branches"}
+        with patch.object(catalog.sqlite3, "connect") as connect:
+            connect.return_value.execute.return_value = [("branches",)]
+            self.assertEqual(catalog.tables(path), ["branches"])
+            self.assertEqual(list(catalog._key_rows(path.parent, layer, ["name"])), [("branches",)])
+        self.assertEqual(len(connect.call_args_list), 2)
+        uri = "file:////server.example/gis%20share/folder/map%20%23%25%C3%A9.gpkg?mode=ro"
+        for call in connect.call_args_list:
+            self.assertEqual(call.args, (uri,))
+            self.assertEqual(call.kwargs, {"uri": True})
+
+    def test_manifest_geopackage_connection_is_read_only(self):
+        path = self.root / "map #%.gpkg"
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE gpkg_contents (table_name TEXT)")
+        with closing(catalog._connect_readonly(path)) as db:
+            self.assertEqual(db.execute("SELECT table_name FROM gpkg_contents").fetchall(), [])
+            with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                db.execute("INSERT INTO gpkg_contents VALUES ('branches')")
 
     def test_locate_checks_exact_entrypoint_without_hashing(self):
         config = self.dimr(self.root / "dimr_config.xml", ("fm", self.mdu.name))
@@ -391,7 +479,9 @@ class GISExportTest(unittest.TestCase):
         self.assertIn("reference_added", [i["code"] for i in changes])
 
     def test_pure_2d_model_and_his_with_only_water_levels(self):
-        write_mesh2d(self.mdu.with_name("network.nc"))
+        network = self.mdu.with_name("network.nc")
+        network.unlink()
+        write_mesh2d(network, epsg=None)
         with Dataset(self.his, "w") as data:
             data.createDimension("stations", 1)
             data.createDimension("time", 2)
@@ -404,11 +494,14 @@ class GISExportTest(unittest.TestCase):
             water = data.createVariable("waterlevel", "d", ("time", "stations"))
             water.units = "m"
             water[:] = [[1], [2]]
-        doc = gis.export(self.mdu, self.out, crs="EPSG:28992", results=True)
+        doc = gis.export(self.mdu, self.out, results=True)
+        self.assertIn("default_crs", [issue["code"] for issue in doc["diagnostics"]])
         self.assertIn("mesh2d_faces", [layer["name"] for layer in doc["layers"]])
         self.assertEqual(len(doc["products"]), 1)
         self.assertIn("waterlevel", doc["components"][0]["time_series"]["his"]["variables"])
-        self.assertEqual(gis.plot(self.out, [{"component": "River", "station": "A"}])["status"], "complete")
+        plot = gis.plot(self.out, [{"component": "River", "station": "A"}])
+        self.assertEqual(plot["status"], "complete")
+        self.assertEqual(plot["products"][0]["crs"], "EPSG:28992")
         self.his.unlink()
         self.assertEqual(gis.validate(self.out)["status"], "stale")
 

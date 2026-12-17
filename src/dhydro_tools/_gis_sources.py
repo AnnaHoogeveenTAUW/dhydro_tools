@@ -7,11 +7,10 @@ import stat
 from pathlib import Path
 from xml.etree import ElementTree
 
-from hydrolib.core.dflowfm.mdu.models import FMModel
 from hydrolib.core.dimr.parser import DIMRParser
 from lxml import etree
 
-from ._model import resolve_input, result_files
+from ._model import read_mdu, resolve_input, result_files
 
 
 _KNOWN_INPUT_SUFFIXES = {".ini", ".ext", ".xml", ".fnm", ".nc", ".bc", ".tim", ".pli", ".pliz",
@@ -328,7 +327,7 @@ class Inventory:
             self.diagnostics.append(diagnostic("unknown_component", component["library"], component=name))
             return
         if kind == "fm":
-            model = FMModel(filepath=path, recurse=False)
+            model = read_mdu(path)
             base = None if model.general.pathsrelativetoparent else path.parent
             # Use HYDROLIB's actual list parsing for MDU paths with multiple entries.
             typed = set()

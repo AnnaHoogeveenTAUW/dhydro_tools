@@ -13,8 +13,8 @@ your first model. [CLI installation](cli.md#install-the-commands) · [Editable Q
 Choose **Open D-HYDRO model** or drag an MDU or DIMR configuration into QGIS.
 The plugin locates the model's `gis/` directory, creates it if needed and
 checks existing exports against the model files and exporter revision. It
-reuses current layers and rebuilds stale exports in place. Choose the model's
-source CRS if prompted.
+reuses current layers and rebuilds stale exports in place. When a network
+omits its CRS, the plugin warns that it used EPSG:28992 (RD New).
 
 An MDU opens its flow model or the existing DIMR export that includes it.
 Opening the DIMR configuration includes its declared components and exchanges.

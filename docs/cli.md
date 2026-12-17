@@ -78,8 +78,9 @@ dhydro-gis export dimr_config.xml gis-with-results --results
 An explicit destination takes precedence. If readable DIMR configurations in
 different directories reference the same MDU, supply a destination. Each
 destination holds one export scope. Run `locate` to see the existing export
-or proposed destination before exporting. Use `--crs EPSG:28992` if that is
-the source CRS and the network omits it.
+or proposed destination before exporting. When a network omits its CRS,
+`dhydro-gis` uses EPSG:28992 (RD New) and reports a warning. Supply `--crs`
+when the network uses a different CRS.
 
 The `model/` directory works before the first simulation. An export without
 `--results` inventories MAP, FOUR and HIS files from filesystem metadata.

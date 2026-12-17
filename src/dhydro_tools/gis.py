@@ -23,8 +23,12 @@ from ._gis_sources import (
 )
 from ._locations import HIS_LAYERS
 from ._model import result_files
+from ._network import MissingSourceCRS
 from ._revision import generator
 from .results import Results, _missing, _write_velocity
+
+
+_DEFAULT_CRS = "EPSG:28992"
 
 
 def _component_names(components):
@@ -118,13 +122,24 @@ def _build(entry, directory, output, crs, model_directory, *, results):
             continue
         name = names[component["id"]]
         relative = f"model/{name}.gpkg"
-        model = Model.read(entry.parent / component["source"], crs=crs)
+        source = component["source"]
+        model_crs = crs
+        try:
+            model = Model.read(entry.parent / source, crs=model_crs)
+        except MissingSourceCRS:
+            model_crs = _DEFAULT_CRS
+            model = Model.read(entry.parent / source, crs=model_crs)
+            component["default_crs"] = model_crs
+            manifest["diagnostics"].append(diagnostic(
+                "default_crs", f"The network CRS is unknown. Using {model_crs} (RD New).",
+                category="warning", component=component["id"], source=source,
+            ))
         model.to_geopackage(directory / relative)
         faces = model.mesh2d_faces if results else None
         del model
         catalog.describe(manifest, directory, relative, component["id"], "Model")
         if results:
-            _results(manifest, directory, entry, component, name, crs, faces)
+            _results(manifest, directory, entry, component, name, model_crs, faces)
         del faces
     inventory.check_unchanged()
     catalog.write(directory, manifest)
@@ -407,7 +422,8 @@ def prepare(entrypoint, *, crs=None, defer_rebuild=False, progress=None):
                 "different_model", f"{root} belongs to {recorded}, which does not match {entry}."
             )])
 
-        if interrupted or target != recorded:
+        crs_changed = crs is not None and str(crs) != old["options"]["crs"]
+        if interrupted or target != recorded or crs_changed:
             validation = {"status": "stale", "diagnostics": []}
         else:
             validation = _validate(root, old, target, progress)
@@ -415,7 +431,9 @@ def prepare(entrypoint, *, crs=None, defer_rebuild=False, progress=None):
             if any(issue["code"] in {"unverifiable_source", "unavailable_source", "unreadable_source"}
                    for issue in validation["diagnostics"]):
                 return dict(report, status="unavailable", diagnostics=validation["diagnostics"])
-            return report | validation
+            diagnostics = [*validation["diagnostics"],
+                           *(issue for issue in old["diagnostics"] if issue["code"] == "default_crs")]
+            return dict(report, status=validation["status"], diagnostics=diagnostics)
         if defer_rebuild:
             return dict(report, status="rebuild_required", previous=old, diagnostics=validation["diagnostics"])
         if interrupted:
@@ -478,7 +496,7 @@ def _plot_product(entry, manifest, component, obj, revision, format, verified):
     token = hashlib.sha256(selection.encode()).hexdigest()[:24]
     return path, dict(kind="plot", path=f"plots/{token}.{format}", component=component["id"],
                       source=source, source_sha256=checksum, object=json.loads(selection),
-                      generator=revision, crs=manifest["options"]["crs"])
+                      generator=revision, crs=manifest["options"]["crs"] or component.get("default_crs"))
 
 
 def _matches_plot(cached, expected):
@@ -499,7 +517,7 @@ def _retain_plots(root, stage, old, new, inventory):
                 for path, signature in inventory.signatures.items() if signature is not None}
     retained = []
     for cached in plots:
-        if cached.get("generator") != revision or cached.get("crs") != new["options"]["crs"]:
+        if cached.get("generator") != revision:
             continue
         previous = product_path(root, cached["path"])
         if not previous.is_file() or not cached.get("plot_sha256"):
