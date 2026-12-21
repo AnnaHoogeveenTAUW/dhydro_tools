@@ -55,6 +55,7 @@ items = [
 # Import results makes published result layers available to this group.
 name = "results"
 product = "results"
+expanded = true
 items = ["*"]
 
 [groups.dimr]
