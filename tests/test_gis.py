@@ -129,6 +129,22 @@ class GISExportTest(unittest.TestCase):
                               if layer["name"] == "branches"), "EPSG:32631")
         self.assertEqual(gis.prepare(self.mdu, crs="EPSG:32631")["status"], "current")
 
+    def test_export_falls_back_to_published_promotion_when_directory_rename_is_denied(self):
+        real_rename = Path.rename
+
+        def guarded_rename(path, target):
+            target = Path(target)
+            if (path.name == "gis" and target == self.out and
+                    path.parent.name.startswith(".dhydro-gis-")):
+                raise PermissionError(5, "Access is denied", str(path))
+            return real_rename(path, target)
+
+        with patch.object(Path, "rename", autospec=True, side_effect=guarded_rename):
+            manifest = gis.export(self.mdu, self.out)
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertTrue((self.out / "manifest.json").is_file())
+        self.assertEqual(gis.validate(self.out)["status"], "current")
+
     def test_manifest_geopackage_queries_keep_unc_server_in_the_uri_path(self):
         path = PureWindowsPath(r"\\server.example\gis share\folder\map #%é.gpkg")
         layer = {"product": path.name, "name": "branches"}
