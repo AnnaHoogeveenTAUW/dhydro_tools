@@ -22,6 +22,7 @@ from ._map import (
     TimeAxis,
     Velocity,
     computational_topologies,
+    fourier_waterdepth_source,
     fourier_velocity_source,
     mesh_description,
     read_time,
@@ -51,6 +52,13 @@ _STYLES = {
     "Point": "maximum_velocity_1d_nodes",
     "Polygon": "maximum_velocity_2d",
 }
+_FOU_WATERDEPTH_LAYER = "fou_maximum_waterdepth_2d_faces"
+_FOU_WATERDEPTH_CLASSIFICATION = Classification(
+    upper_bounds=(0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1.0),
+    labels=("0–0.05 m", "0.05–0.1 m", "0.1–0.2 m", "0.2–0.4 m",
+            "0.4–0.6 m", "0.6–0.8 m", "0.8–1 m", "> 1 m"),
+    colors=("#f7fbff", "#d3e5f5", "#a8d0eb", "#7db8e0", "#4f9dd2", "#2f80c2", "#1f4b99", "#54278f"),
+)
 _FOURIER_PERIOD = {
     "analysis_reference_date": "reference_date_in_yyyymmdd",
     "analysis_start_minutes": "starttime_min_max_analysis_in_minutes_since_reference_date",
@@ -188,11 +196,27 @@ class Results:
                 if not mesh.size:
                     peaks._skip(f"{selected}: computational mesh has no {location}s", **details)
                     continue
+                waterdepth_added = False
+                if fourier and selected == "2d" and location == "face":
+                    depth_source, _ = fourier_waterdepth_source(header, mesh)
+                    if depth_source is not None:
+                        depth_values = read_fourier_peaks(header, mesh, depth_source)
+                        peaks._meshes[_FOU_WATERDEPTH_LAYER] = _MeshVelocity(
+                            mesh, depth_source, None, depth_values, "waterdepth",
+                        )
+                        peaks._rows.append(_available(
+                            self, domain=selected, location=location, layer_name=_FOU_WATERDEPTH_LAYER,
+                            mesh=mesh.topology, variables=json.dumps(depth_source.names),
+                            input_units=json.dumps(depth_source.units), operation="stored_maximum",
+                            output_units="m", legend=_legend_json(_FOU_WATERDEPTH_CLASSIFICATION),
+                            **_fourier_summary(header[depth_source.names[0]]),
+                        ))
+                        waterdepth_added = True
                 source, reason = find_velocity(header, mesh)
                 if source is None:
                     # MAP node fields are optional when edge output is already available.
                     optional = source_type == "map" and location == "node" and "1d" in peaks.domains
-                    peaks._skip(reason, warn=not optional, **details)
+                    peaks._skip(reason, warn=not optional and not waterdepth_added, **details)
                     continue
                 if fourier:
                     time = None
@@ -204,7 +228,7 @@ class Results:
                     time = time_axes[source.time]
                     values = reduce_velocity(self._path, header, mesh.size, source, time)
                     coverage = _time_summary(time)
-                peaks._meshes[layer] = _MeshVelocity(mesh, source, time, values)
+                peaks._meshes[layer] = _MeshVelocity(mesh, source, time, values, "velocity")
                 peaks._rows.append(_available(
                     self, **details, **coverage, mesh=mesh.topology, variables=json.dumps(source.names),
                     input_units=json.dumps(source.units),
@@ -259,6 +283,7 @@ class _MeshVelocity:
     source: Velocity
     time: TimeAxis | None
     peaks: Peaks
+    metric: str
 
 
 class MaximumVelocity:
@@ -302,11 +327,13 @@ class MaximumVelocity:
         run._check_source()
         if layer in self._meshes:
             result = self._meshes[layer]
+            legend = _mesh_classification(result, classification if classification is not None else Classification())
+            value_field = _mesh_value_field(result)
             with Dataset(run._path, mode="r") as header:
                 geometry = MeshGeometry(header, result.mesh, result.source, run._crs)
-                frame = _frame(result, geometry, slice(0, result.mesh.size), legend)
+                frame = _frame(result, geometry, slice(0, result.mesh.size), legend, value_field)
         else:
-            frame, _ = self._history_frame(layer, legend)
+            frame, _ = self._history_frame(layer, classification if classification is not None else Classification())
         run._check_source()
         return frame
 
@@ -351,16 +378,19 @@ def _write_velocity(path, results, missing, classification, *, link_faces=None):
                     for layer, result in peaks._meshes.items():
                         _, geometry_type = _MESH_LAYERS[result.mesh.location]
                         geometry = MeshGeometry(header, result.mesh, result.source, run._crs)
+                        mesh_legend = _mesh_classification(result, legend)
+                        value_field = _mesh_value_field(result)
+                        style = _mesh_style(result, geometry_type)
                         model_indices = (link_faces(layer, geometry)
                                          if link_faces is not None and result.mesh.location == "face" else None)
                         for start in range(0, result.mesh.size, _GEOMETRY_BATCH_SIZE):
                             section = slice(start, min(start + _GEOMETRY_BATCH_SIZE, result.mesh.size))
-                            frame = _frame(result, geometry, section, legend)
+                            frame = _frame(result, geometry, section, mesh_legend, value_field)
                             if model_indices is not None:
                                 frame["model_face_index"] = model_indices[section]
                             write_dataframe(frame, temporary, layer=layer, driver="GPKG",
                                             geometry_type=geometry_type, append=start > 0)
-                        styles[layer] = legend._qml(_STYLES[geometry_type])
+                        styles[layer] = mesh_legend._qml(style)
                         del frame, geometry
             for layer in peaks.layers:
                 if layer in peaks._meshes:
@@ -397,19 +427,39 @@ def _warn(messages):
         warnings.warn(message, UserWarning, stacklevel=3)
 
 
-def _summary(results, missing, classification):
-    rows = [dict(row) for peaks in results for row in peaks._rows] + missing
-    _compare_coverage(rows)
-    summary = pd.DataFrame(rows)
-    summary["source_map"] = summary["source_file"].where(summary["source_type"] == "map")
-    summary["output_units"] = "m/s"
-    summary["legend"] = json.dumps({
+def _legend_json(classification):
+    return json.dumps({
         "upper_bounds_m_s": classification.upper_bounds,
         "labels": classification.labels,
         "colors": classification.colors,
         "nodata_label": classification.nodata_label,
         "nodata_color": classification.nodata_color,
     }, ensure_ascii=False)
+
+
+def _mesh_classification(result, classification):
+    return _FOU_WATERDEPTH_CLASSIFICATION if result.metric == "waterdepth" else classification
+
+
+def _mesh_style(result, geometry_type):
+    if result.metric == "waterdepth":
+        return "maximum_velocity_2d"
+    return _STYLES[geometry_type]
+
+
+def _mesh_value_field(result):
+    return "max_waterdepth_m" if result.metric == "waterdepth" else "max_velocity_m_s"
+
+
+def _summary(results, missing, classification):
+    rows = [dict(row) for peaks in results for row in peaks._rows] + missing
+    _compare_coverage(rows)
+    summary = pd.DataFrame(rows)
+    summary["source_map"] = summary["source_file"].where(summary["source_type"] == "map")
+    output_units = summary.get("output_units")
+    legends = summary.get("legend")
+    summary["output_units"] = output_units.fillna("m/s") if output_units is not None else "m/s"
+    summary["legend"] = legends.fillna(_legend_json(classification)) if legends is not None else _legend_json(classification)
     return summary.astype({
         "message": "string", "source_map": "string", "time_steps": "Int64",
         "date_created": "string", "coverage_warning": "string",
@@ -481,13 +531,13 @@ def _file_identity(path):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
-def _frame(result, geometry, section, classification):
+def _frame(result, geometry, section, classification, value_field):
     shapes, identifiers = geometry.batch(section)
     return gpd.GeoDataFrame(
         {
             "source_index": np.arange(section.start, section.stop, dtype="int64"),
             **identifiers,
-            **_peak_columns(result.peaks, result.time, section, classification),
+            **_peak_columns(result.peaks, result.time, section, classification, value_field),
         },
         geometry=shapes, crs=geometry.crs,
     )
@@ -510,7 +560,7 @@ def _structure_frame(groups, crs, classification, points):
             "structure_id": group.ids,
             "structure_type": group.structure_type,
             "source_variable": group.variable,
-            **_peak_columns(group.peaks, group.time, slice(0, size), classification),
+            **_peak_columns(group.peaks, group.time, slice(0, size), classification, "max_velocity_m_s"),
         }
         frame = gpd.GeoDataFrame(attrs, geometry=group.geometries, crs=crs)
         frames.append(frame.loc[selected])
@@ -523,12 +573,12 @@ def _station_frame(station, classification):
         "source_index": np.arange(size, dtype="int64"),
         "station_id": station.ids,
         "station_name": station.names,
-        **_peak_columns(station.peaks, station.time, slice(0, size), classification),
+        **_peak_columns(station.peaks, station.time, slice(0, size), classification, "max_velocity_m_s"),
     }
     return gpd.GeoDataFrame(attrs, geometry=station.geometries, crs=station.crs)
 
 
-def _peak_columns(peaks, time, section, classification):
+def _peak_columns(peaks, time, section, classification, value_field):
     speed = peaks.speed[section].copy()
     class_ids, labels = classification._classes(speed)
     if time is None:
@@ -544,7 +594,7 @@ def _peak_columns(peaks, time, section, classification):
     else:
         time_columns = _peak_time_columns(peaks, time, section)
     return {
-        "max_velocity_m_s": speed,
+        value_field: speed,
         **time_columns,
         "class_id": class_ids,
         "class_label": pd.array(labels, dtype="string"),

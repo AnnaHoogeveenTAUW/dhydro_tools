@@ -102,7 +102,7 @@ def _map_node_velocities(data, *, scalar=False):
                   [[1, 0, 0, 0], [4, 0, 0, 0], [2, 0, 0, 0]], **attrs)
 
 
-def _make_fourier(path, *, face_maxima=True):
+def _make_fourier(path, *, face_maxima=True, face_waterdepth_maxima=False):
     _make_map(path, velocity_2d=None)
     with Dataset(path, "a") as data:
         # FOUR must work independently of the MAP time axis.
@@ -127,6 +127,11 @@ def _make_fourier(path, *, face_maxima=True):
             _variable(data, "Floodplain_fourier009_max", "f8", ("cells",), [2.4, 10., 21.],
                       mesh="Floodplain", location="face", units="m/s",
                       long_name="Maximum 009: velocity magnitude, maximum value", **period)
+        if face_waterdepth_maxima:
+            _variable(data, "Floodplain_fourier010_max_depth", "f8", ("cells",), [0.03, 0.07, 1.2],
+                      mesh="Floodplain", location="face", units="m",
+                      long_name="Maximum 010: water level, maximum depth value",
+                      standard_name="sea_floor_depth_below_sea_surface", **period)
 
 
 class ResultsTest(unittest.TestCase):
@@ -242,6 +247,28 @@ class ResultsTest(unittest.TestCase):
         )
         self.assertEqual(Path(completed.stdout.strip()), output)
         self.assertEqual(len(read_dataframe(output, layer="fou_maximum_velocity_1d_nodes")), 4)
+
+    def test_fourier_exports_optional_face_waterdepth_maxima(self):
+        source = self.root / "example_fou.nc"
+        _make_fourier(source, face_maxima=False, face_waterdepth_maxima=True)
+        result = Results.read(source, source="fou").maximum_velocity()
+        depth = result.to_geodataframe("fou_maximum_waterdepth_2d_faces")
+        self.assertEqual(depth.max_waterdepth_m.tolist(), [0.03, 0.07, 1.2])
+        self.assertEqual(depth.class_id.tolist(), [1, 2, 8])
+        self.assertEqual(depth.class_label.tolist(), ["0–0.05 m", "> 0.05–0.1 m", "> 1 m"])
+
+        output = export_fm_results(source, self.root / "fourier_waterdepth.gpkg", source="fou")
+        with closing(sqlite3.connect(output)) as db:
+            self.assertEqual(
+                db.execute("SELECT output_units FROM result_summary WHERE layer_name = 'fou_maximum_waterdepth_2d_faces'")
+                .fetchone(),
+                ("m",),
+            )
+            qml, = db.execute(
+                "SELECT styleQML FROM layer_styles WHERE f_table_name = 'fou_maximum_waterdepth_2d_faces' "
+                "AND useAsDefault = 1"
+            ).fetchone()
+            self.assertIn("84,39,143,255", qml)
 
     def test_fourier_refuses_ambiguous_maxima(self):
         source = self.root / "example_fou.nc"

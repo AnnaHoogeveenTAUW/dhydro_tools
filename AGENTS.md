@@ -37,6 +37,18 @@ Future extensions may support exporting reproducible model modifications as GIS 
 - Test against small, representative D-HYDRO models.
 - Test core functionality independently of user interfaces.
 
+## Coding style
+
+- Follow Python naming conventions: `snake_case` for functions and variables, `PascalCase` for classes, and a leading underscore for internal helpers and modules.
+- Prefer `pathlib.Path` for file-system paths and path transformations.
+- Keep imports grouped as standard library, third-party packages, then local modules.
+- Keep core logic framework-independent and limit side effects to clear boundaries such as CLI and plugin entry points.
+- Use concise docstrings for public behavior and add comments only where intent is not immediately obvious from the code.
+- Raise explicit exceptions with actionable messages; avoid silent fallbacks in core logic.
+- Use explicit text encodings (`encoding="utf-8"` or `utf-8-sig` when required) for file I/O.
+- Keep machine-readable outputs deterministic and structured (for example status reports with `status` and `diagnostics` fields).
+- Write focused tests with isolated temporary directories and explicit mocks for external effects.
+
 ## Documentation and collaboration
 
 - Follow the shared [software quality standard](https://github.com/d2hydro/devtools/blob/main/standards/software-quality.md) maintained in `d2hydro/devtools`.

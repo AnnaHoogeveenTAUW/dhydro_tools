@@ -138,6 +138,8 @@ def describe(manifest, root, relative, component, group):
                      units={f: f + "_units" for f in fields if f + "_units" in fields})
         if "max_velocity_m_s" in fields:
             layer["units"]["max_velocity_m_s"] = "m/s"
+        if "max_waterdepth_m" in fields:
+            layer["units"]["max_waterdepth_m"] = "m"
         if name in ("branches", "computational_nodes", "mesh2d_faces", "links_1d2d"):
             network = next((r["target"] for r in manifest["references"]
                             if r["component"] == component and r["role"] == "netfile"), None)

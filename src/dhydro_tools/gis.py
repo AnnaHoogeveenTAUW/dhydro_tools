@@ -213,7 +213,11 @@ def _export(entry, root, crs, model_directory, *, results):
         if root.exists():
             publish(root, stage, [*_paths(manifest), "manifest.json"], [])
         else:
-            stage.rename(root)
+            try:
+                stage.rename(root)
+            except PermissionError:
+                root.mkdir(exist_ok=True)
+                publish(root, stage, [*_paths(manifest), "manifest.json"], [])
     return manifest
 
 

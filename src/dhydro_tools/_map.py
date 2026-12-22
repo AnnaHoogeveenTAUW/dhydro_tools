@@ -130,6 +130,47 @@ def fourier_velocity_source(dataset, mesh):
     return None, reason
 
 
+def fourier_waterdepth_source(dataset, mesh):
+    """Find the solver's stored maximum water depth on 2D faces."""
+    candidates = []
+    rejected = []
+    for var in dataset.variables.values():
+        label = getattr(var, "long_name", "").lower()
+        standard = getattr(var, "standard_name", "").lower()
+        named_maximum = re.search(r"_fourier\d+_max(?:_depth)?$", var.name, re.IGNORECASE)
+        described_maximum = re.match(r"maximum\s+\d+:", label) and label.endswith(
+            ("maximum value", "maximum depth value")
+        )
+        if not (named_maximum or described_maximum):
+            continue
+        if standard not in ("sea_water_depth", "sea_floor_depth_below_sea_surface"):
+            if "water depth" not in label and "waterdepth" not in var.name.lower():
+                continue
+        binding = _velocity_binding(dataset, var, mesh)
+        if binding is None:
+            continue
+        dimension, index_set = binding
+        units = getattr(var, "units", "")
+        factor = _length_factor(units)
+        if var.dimensions != (dimension,) or not isinstance(var.dtype, np.dtype) or var.dtype.kind not in "iuf":
+            rejected.append(f"{var.name}: expected a numeric maximum per {mesh.location}")
+        elif factor is None:
+            rejected.append(f"{var.name}: unsupported water depth units {units!r}")
+        else:
+            candidates.append(Velocity(
+                (var.name,), "magnitude", dimension, "", (units,), (factor,), index_set,
+            ))
+    if len(candidates) > 1:
+        names = ", ".join(candidate.names[0] for candidate in candidates)
+        raise ValueError(f"{mesh.topology}: ambiguous FOUR water depth maxima ({names})")
+    if candidates:
+        return candidates[0], ""
+    reason = f"{mesh.domain}: no FOUR water depth maximum at {mesh.location}s on {mesh.topology}"
+    if rejected:
+        reason += f". Rejected: {'; '.join(rejected)}"
+    return None, reason
+
+
 _FM_QUANTITIES = {"u1": "absolute", "ucmag": "magnitude", "ucx": "x", "ucy": "y"}
 _STANDARD_QUANTITIES = {
     "sea_water_speed": "magnitude",
@@ -320,6 +361,11 @@ def _speed_factor(units):
     if normalized in ("km/h", "kmh-1", "km/hr", "kmhr-1"):
         return 1000.0 / 3600.0
     return None
+
+
+def _length_factor(units):
+    normalized = re.sub(r"[\s*^]", "", units.lower()).replace("−", "-")
+    return {"m": 1.0, "cm": 0.01, "mm": 0.001, "km": 1000.0}.get(normalized)
 
 
 def read_time(dataset, source):
