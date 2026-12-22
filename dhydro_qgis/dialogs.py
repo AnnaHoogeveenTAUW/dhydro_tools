@@ -5,12 +5,17 @@ from pathlib import Path
 
 from qgis.PyQt.QtCore import QProcess, Qt
 from qgis.PyQt.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QLabel,
+    QListWidget,
     QMessageBox,
+    QPushButton,
+    QVBoxLayout,
 )
 from qgis.core import QgsApplication, QgsSettings
 
@@ -130,3 +135,115 @@ class SettingsDialog(QDialog):
     def default_layout(self):
         QgsSettings().remove(LAYOUT_SETTING)
         self.refresh()
+
+
+class CompareModelsDialog(QDialog):
+    LAYERS = (
+        ("fou_maximum_velocity_1d_nodes", "FOU maximum velocity 1d nodes"),
+        ("fou_maximum_velocity_2d_faces", "FOU maximum velocity 2d faces"),
+        ("fou_maximum_waterdepth_2d_faces", "FOU maximum waterdepth 2d faces"),
+        ("his_maximum_velocity_observation_points", "HIS maximum velocity observation points"),
+        ("his_maximum_velocity_structures", "HIS maximum velocity structures"),
+    )
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("D-HYDRO Tools — Compare models")
+        layout = QVBoxLayout(self)
+        hint = QLabel("Select two model groups. Values in the second group are subtracted from the first group.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.first_model = QComboBox()
+        self.second_model = QComboBox()
+        layout.addWidget(QLabel("First model group"))
+        layout.addWidget(self.first_model)
+        layout.addWidget(QLabel("Second model group (subtracted)"))
+        layout.addWidget(self.second_model)
+        layout.addWidget(QLabel("Result layer (Ctrl-click for multiple)"))
+        self.result_layers = QListWidget()
+        self.result_layers.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        for key, label in self.LAYERS:
+            self.result_layers.addItem(label)
+            self.result_layers.item(self.result_layers.count() - 1).setData(Qt.UserRole, key)
+        layout.addWidget(self.result_layers)
+        self.selected = QLabel("No result layer selected.")
+        self.selected.setTextFormat(Qt.PlainText)
+        self.selected.setWordWrap(True)
+        layout.addWidget(self.selected)
+        self.result_layers.currentItemChanged.connect(self._set_selection)
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        self.compare = QPushButton("Compare")
+        buttons.addButton(self.compare, QDialogButtonBox.ActionRole)
+        self.loading = QLabel("Loading…")
+        self.loading.setVisible(False)
+        layout.addWidget(self.loading)
+        self.compare.setEnabled(False)
+        self.first_model.currentIndexChanged.connect(self._update_compare_enabled)
+        self.second_model.currentIndexChanged.connect(self._update_compare_enabled)
+        self.result_layers.currentRowChanged.connect(self._update_compare_enabled)
+        self.result_layers.setCurrentRow(0)
+        close = buttons
+        close.rejected.connect(self.close)
+        layout.addWidget(close)
+
+    def set_models(self, groups, first=None):
+        first_label = self.first_model.currentText()
+        second_label = self.second_model.currentText()
+        self.first_model.clear()
+        self.second_model.clear()
+        for label, group in groups:
+            self.first_model.addItem(label, group)
+            self.second_model.addItem(label, group)
+        if first is not None:
+            selected = self.first_model.findData(first)
+            if selected >= 0:
+                self.first_model.setCurrentIndex(selected)
+                self.second_model.setCurrentIndex(1 if selected == 0 and self.second_model.count() > 1 else 0)
+        elif first_label:
+            selected = self.first_model.findText(first_label)
+            if selected >= 0:
+                self.first_model.setCurrentIndex(selected)
+        elif self.first_model.count():
+            self.first_model.setCurrentIndex(0)
+        if second_label:
+            selected = self.second_model.findText(second_label)
+            if selected >= 0:
+                self.second_model.setCurrentIndex(selected)
+        if self.second_model.count() > 1 and self.second_model.currentIndex() == self.first_model.currentIndex():
+            self.second_model.setCurrentIndex((self.first_model.currentIndex() + 1) % self.second_model.count())
+        self._update_compare_enabled()
+
+    def selected_groups(self):
+        return self.first_model.currentData(), self.second_model.currentData()
+
+    def selected_layer(self):
+        item = self.result_layers.currentItem()
+        return item.data(Qt.UserRole) if item is not None else None
+
+    def selected_layers(self):
+        return [item.data(Qt.UserRole) for item in self.result_layers.selectedItems()]
+
+    def _set_selection(self, current, _previous):
+        selected = self.result_layers.selectedItems()
+        if not selected:
+            self.selected.setText("No result layer selected.")
+        elif len(selected) == 1:
+            self.selected.setText(f"Selected: {selected[0].text()}")
+        else:
+            self.selected.setText(f"Selected {len(selected)} result layers.")
+
+    def _update_compare_enabled(self):
+        first, second = self.selected_groups()
+        self.compare.setEnabled(
+            first is not None and second is not None and first is not second and bool(self.selected_layers())
+        )
+
+    def set_busy(self, busy):
+        self.loading.setVisible(busy)
+        self.first_model.setEnabled(not busy)
+        self.second_model.setEnabled(not busy)
+        self.result_layers.setEnabled(not busy)
+        if busy:
+            self.compare.setEnabled(False)
+        else:
+            self._update_compare_enabled()

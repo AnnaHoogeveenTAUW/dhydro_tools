@@ -49,6 +49,7 @@ def exercise():
     plugin = utils.plugins[plugin_id]
     project = QgsProject.instance()
     notices, reports = [], []
+    assert "Compare models" in plugin.actions
     plugin._confirm = lambda text: True
     plugin._report = lambda title, report, error=None: reports.append((title, report, error))
     plugin.message = lambda text, **kwargs: notices.append(text)
@@ -139,6 +140,19 @@ def exercise():
     select(project.layerTreeRoot().addLayer(unrelated))
     assert not plugin.actions["Validate GIS export"].isEnabled()
     select(first)
+    run("Compare models")
+    compare = plugin.compare_models_dialog
+    assert compare is not None and compare.isVisible()
+    assert [compare.result_layers.item(i).text() for i in range(compare.result_layers.count())] == [
+        "FOU maximum velocity 1d nodes",
+        "FOU maximum velocity 2d faces",
+        "FOU maximum waterdepth 2d faces",
+        "HIS maximum velocity observation points",
+        "HIS maximum velocity structures",
+    ]
+    compare.result_layers.setCurrentRow(1)
+    assert compare.selected_layer() == "velocity_2d_faces_maximum"
+    compare.close()
     run("Validate GIS export")
     assert reports[-1][1]["status"] in ("current", "unverified"), reports
     saved = river / "fm/gis"

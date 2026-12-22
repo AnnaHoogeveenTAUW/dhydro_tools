@@ -8,24 +8,73 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
 from qgis.PyQt import sip
-from qgis.PyQt.QtCore import QRect, Qt
+from qgis.PyQt.QtCore import QRect, Qt, QVariant
 from qgis.PyQt.QtGui import QColor, QIcon, QPainter
 from qgis.PyQt.QtWidgets import (
-    QAction, QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar, QToolButton, QWidget,
+    QAction, QApplication, QFileDialog, QHBoxLayout, QLabel, QMenu, QMessageBox, QProgressBar, QToolButton, QWidget,
 )
-from qgis.core import QgsCoordinateTransform, QgsCsException, QgsProject, QgsRectangle, QgsVariantUtils
+from qgis.core import (
+    QgsCoordinateTransform,
+    QgsCsException,
+    QgsFeature,
+    QgsField,
+    QgsGraduatedSymbolRenderer,
+    QgsProject,
+    QgsRectangle,
+    QgsRendererRange,
+    QgsStyle,
+    QgsSymbol,
+    QgsVariantUtils,
+    QgsVectorLayer,
+)
 from qgis.gui import QgsCustomDropHandler, QgsProjectionSelectionDialog
 from qgis.utils import pluginMetadata
 
 from . import project as layers
 from . import runtime
 from .catalog import has_result_maps, plot_selection, read_catalog
-from .dialogs import SettingsDialog, diagnostic_text, layout_file
+from .dialogs import CompareModelsDialog, SettingsDialog, diagnostic_text, layout_file
 from .layer_tree import build_tree, layer_key, product_role, read_layout
 from .time_series_panel import TimeSeriesPanel
 
 TITLE = "D-HYDRO Tools"
 ICON = Path(__file__).with_name("icon.svg")
+_DIFFERENCE_FIELD = "difference"
+_VELOCITY_BREAKS = [-float("inf"), -1.0, -0.5, -0.3, -0.1, -0.05, 0.05, 0.1, 0.3, 0.5, 1.0, float("inf")]
+_WATERDEPTH_BREAKS = [-float("inf"), -1.0, -0.5, -0.3, -0.1, -0.05, 0.05, 0.1, 0.3, 0.5, 1.0, float("inf")]
+_COMPARE_SPECS = {
+    "fou_maximum_velocity_1d_nodes": {
+        "id_field": "element_id",
+        "value_field": "max_velocity_m_s",
+        "breaks": _VELOCITY_BREAKS,
+        "needs_same_mesh": False,
+    },
+    "fou_maximum_velocity_2d_faces": {
+        "id_field": "source_index",
+        "value_field": "max_velocity_m_s",
+        "breaks": _VELOCITY_BREAKS,
+        "needs_same_mesh": True,
+    },
+    "fou_maximum_waterdepth_2d_faces": {
+        "id_field": "source_index",
+        "value_field": "max_waterdepth_m",
+        "breaks": _WATERDEPTH_BREAKS,
+        "needs_same_mesh": True,
+    },
+    "his_maximum_velocity_observation_points": {
+        "id_field": "station_id",
+        "value_field": "max_velocity_m_s",
+        "breaks": _VELOCITY_BREAKS,
+        "needs_same_mesh": False,
+    },
+    "his_maximum_velocity_structures": {
+        "id_field": "structure_id",
+        "value_field": "max_velocity_m_s",
+        "breaks": _VELOCITY_BREAKS,
+        "needs_same_mesh": False,
+        "line_width": 0.6,
+    },
+}
 
 
 class ModelDropHandler(QgsCustomDropHandler):
@@ -58,6 +107,7 @@ class DHydroPlugin:
         self.running = {}
         self.dialog = None
         self.time_series_panel = None
+        self.compare_models_dialog = None
         self.runtime_info = None
         self.runtime_text = "Checking runtime…"
         self._probe = 0
@@ -83,6 +133,7 @@ class DHydroPlugin:
             ("Import results", self.import_results),
             ("Plot selected objects", self.plot),
             ("Time series panel", self.show_time_series_panel),
+            ("Compare models", self.compare_models),
             ("Runtime", lambda: self.settings(runtime_only=True)),
             ("Settings", self.settings),
             ("About D-HYDRO Tools", self.about),
@@ -146,6 +197,10 @@ class DHydroPlugin:
             self.iface.removeDockWidget(self.time_series_panel)
             self.time_series_panel.deleteLater()
             self.time_series_panel = None
+        if self.compare_models_dialog is not None:
+            self.compare_models_dialog.close()
+            self.compare_models_dialog.deleteLater()
+            self.compare_models_dialog = None
 
     def _project_changed(self):
         self._project_revision += 1
@@ -238,9 +293,10 @@ class DHydroPlugin:
         group, directory = self.target()
         available = group is not None and directory not in self.running
         self.actions["Open D-HYDRO model"].setEnabled(self.ready)
-        for name in ("Validate GIS export", "Rebuild GIS export", "Plot selected objects"):
+        for name in ("Validate GIS export", "Rebuild GIS export", "Plot selected objects", "Compare models"):
             self.actions[name].setEnabled(self.ready and available)
         self.actions["Plot selected objects"].setEnabled(self.ready and available and self._active_node() is not None)
+        self.actions["Compare models"].setEnabled(available)
         self.actions["Import results"].setEnabled(available)
 
     def _active_node(self):
@@ -503,6 +559,199 @@ class DHydroPlugin:
         self.time_series_panel.show()
         self.time_series_panel.raise_()
         return self.time_series_panel
+
+    def compare_models(self):
+        if self.compare_models_dialog is None:
+            self.compare_models_dialog = CompareModelsDialog(self.iface.mainWindow())
+            self.compare_models_dialog.compare.clicked.connect(lambda: self._guard(self._compare_models))
+        models = self._available_model_groups()
+        if len(models) < 2:
+            self.message("Load at least two model groups before comparing results.", warning=True)
+            return
+        current_group, _ = self.target()
+        self.compare_models_dialog.set_models(models, first=current_group)
+        self.compare_models_dialog.show()
+        self.compare_models_dialog.raise_()
+        self.compare_models_dialog.activateWindow()
+
+    def _available_model_groups(self):
+        groups = []
+        for group in self.project.layerTreeRoot().findGroups():
+            if group.customProperty(layers.EXPORT):
+                groups.append((group.name(), group))
+        return groups
+
+    def _compare_models(self):
+        dialog = self.compare_models_dialog
+        if dialog is None:
+            return
+        first_group, second_group = dialog.selected_groups()
+        if first_group is None or second_group is None or first_group is second_group:
+            raise ValueError("Select two different model groups to compare.")
+        selected_layers = dialog.selected_layers()
+        if not selected_layers:
+            raise ValueError("Select one or more result layers for comparison.")
+        dialog.set_busy(True)
+        QApplication.processEvents()
+        try:
+            root = self._comparison_group(first_group, second_group)
+            created = 0
+            for layer_name in selected_layers:
+                if layer_name not in _COMPARE_SPECS:
+                    self.message(f"Unsupported comparison layer: {layer_name}.", warning=True)
+                    continue
+                spec = _COMPARE_SPECS[layer_name]
+                first_layer = self._comparison_layer(first_group, layer_name)
+                second_layer = self._comparison_layer(second_group, layer_name)
+                if first_layer.crs() != second_layer.crs():
+                    raise ValueError(f"{layer_name}: selected layers use different coordinate reference systems.")
+                left = self._feature_map(first_layer, spec["id_field"], spec["value_field"])
+                right = self._feature_map(second_layer, spec["id_field"], spec["value_field"])
+                if spec["needs_same_mesh"] and not self._same_mesh_geometry(left, right):
+                    self.message(f"{layer_name}: the two meshes do not have the same geometry.", warning=True)
+                    continue
+                common = [key for key in left if key in right]
+                if not common:
+                    self.message(f"{layer_name}: no shared IDs were found.", warning=True)
+                    continue
+                compared_name = layer_name.replace("_", " ")
+                layer = self._difference_layer(
+                    first_layer, compared_name, common, left, right, spec["id_field"], spec["value_field"]
+                )
+                if layer.featureCount() == 0:
+                    self.message(f"{layer_name}: no comparable values were found.", warning=True)
+                    continue
+                self._apply_difference_style(layer, spec["breaks"], line_width=spec.get("line_width"))
+                self.project.addMapLayer(layer, False)
+                root.insertLayer(0, layer)
+                created += 1
+            if created:
+                self.message(f"Created {created} comparison layer(s) in {root.name()}.")
+            else:
+                self.message("No comparison layers were created.", warning=True)
+        finally:
+            dialog.set_busy(False)
+
+    def _comparison_layer(self, group, layer_name):
+        directory = layers.export_directory(self.project, group)
+        manifest = read_catalog(directory)
+        records = [item for item in manifest["layers"] if item["name"] == layer_name and product_role(item) == "results"]
+        if not records:
+            raise ValueError(f"{group.name()}: missing result layer {layer_name}. Import results first.")
+        if len(records) > 1:
+            raise ValueError(f"{group.name()}: multiple layers named {layer_name}. Compare one FM component at a time.")
+        record = records[0]
+        nodes = [node for node in layers.managed_layers(group) if node.customProperty(layers.LAYER) == record["id"]]
+        if not nodes or nodes[0].layer() is None:
+            raise ValueError(f"{group.name()}: layer {layer_name} is not loaded. Import results first.")
+        return nodes[0].layer()
+
+    @staticmethod
+    def _feature_map(layer, id_field, value_field):
+        fields = layer.fields()
+        if fields.lookupField(id_field) < 0:
+            raise ValueError(f"{layer.name()} has no {id_field} column.")
+        if fields.lookupField(value_field) < 0:
+            raise ValueError(f"{layer.name()} has no {value_field} column.")
+        values = {}
+        duplicates = set()
+        for feature in layer.getFeatures():
+            key = feature[id_field]
+            value = feature[value_field]
+            if QgsVariantUtils.isNull(key):
+                continue
+            text = str(key)
+            if text in values:
+                duplicates.add(text)
+                continue
+            values[text] = (value, feature.geometry())
+        if duplicates:
+            raise ValueError(f"{layer.name()} contains duplicate {id_field} values: {', '.join(sorted(duplicates)[:5])}")
+        return values
+
+    @staticmethod
+    def _same_mesh_geometry(left, right):
+        if len(left) != len(right):
+            return False
+        if set(left) != set(right):
+            return False
+        for key in left:
+            _, left_geometry = left[key]
+            _, right_geometry = right[key]
+            if left_geometry is None or right_geometry is None:
+                return False
+            if left_geometry.asWkb() != right_geometry.asWkb():
+                return False
+        return True
+
+    @staticmethod
+    def _memory_geometry(layer):
+        return {
+            0: "Point",
+            1: "LineString",
+            2: "Polygon",
+        }.get(layer.geometryType(), "NoGeometry")
+
+    def _difference_layer(self, source, compared_name, keys, left, right, id_field, value_field):
+        crs = source.crs().authid() or source.crs().toWkt()
+        layer = QgsVectorLayer(f"{self._memory_geometry(source)}?crs={crs}",
+                               compared_name, "memory")
+        provider = layer.dataProvider()
+        key_type = QVariant.Int if id_field == "source_index" else QVariant.String
+        provider.addAttributes([QgsField(id_field, key_type), QgsField(_DIFFERENCE_FIELD, QVariant.Double)])
+        layer.updateFields()
+        rows = []
+        for key in keys:
+            left_value, geometry = left[key]
+            right_value, _ = right[key]
+            if QgsVariantUtils.isNull(left_value) or QgsVariantUtils.isNull(right_value):
+                continue
+            feature = QgsFeature(layer.fields())
+            feature[id_field] = int(key) if id_field == "source_index" else key
+            feature[_DIFFERENCE_FIELD] = float(left_value) - float(right_value)
+            feature.setGeometry(geometry)
+            rows.append(feature)
+        provider.addFeatures(rows)
+        layer.updateExtents()
+        layer.setDisplayExpression(id_field)
+        layer.setCustomProperty("dhydro_tools/compare_layer", value_field)
+        return layer
+
+    @staticmethod
+    def _apply_difference_style(layer, breaks, line_width=None):
+        ramp = QgsStyle.defaultStyle().colorRamp("BrBG")
+        bounds = [(-1.0e308 if value == -float("inf") else 1.0e308 if value == float("inf") else value)
+                  for value in breaks]
+        ranges = []
+        count = len(bounds) - 1
+        for index in range(count):
+            lower, upper = bounds[index], bounds[index + 1]
+            label_low = "-inf" if lower <= -1.0e307 else f"{lower:g}"
+            label_high = "inf" if upper >= 1.0e307 else f"{upper:g}"
+            symbol = QgsSymbol.defaultSymbol(layer.geometryType())
+            color = ramp.color(index / (count - 1)) if ramp is not None else QColor("#808080")
+            symbol.setColor(color)
+            if line_width is not None:
+                if hasattr(symbol, "setWidth"):
+                    symbol.setWidth(line_width)
+                for layer_index in range(symbol.symbolLayerCount()):
+                    part = symbol.symbolLayer(layer_index)
+                    if hasattr(part, "setWidth"):
+                        part.setWidth(line_width)
+                    if hasattr(part, "setStrokeWidth"):
+                        part.setStrokeWidth(line_width)
+            ranges.append(QgsRendererRange(lower, upper, symbol, f"{label_low} to {label_high}"))
+        renderer = QgsGraduatedSymbolRenderer(_DIFFERENCE_FIELD, ranges)
+        renderer.setMode(QgsGraduatedSymbolRenderer.Custom)
+        layer.setRenderer(renderer)
+
+    def _comparison_group(self, first_group, second_group):
+        first = re.sub(r"\W+", "_", first_group.name().strip()).strip("_")
+        second = re.sub(r"\W+", "_", second_group.name().strip()).strip("_")
+        name = f"comparison_{first}_{second}"
+        root = self.project.layerTreeRoot()
+        node = next((child for child in root.findGroups() if child.parent() == root and child.name() == name), None)
+        return node if node is not None else root.addGroup(name)
 
     def plot(self):
         _, directory = self.target()

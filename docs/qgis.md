@@ -66,6 +66,28 @@ Drag the panel to move it, detach it to float, or resize it to fit your
 workspace. The SVG charts scale with the panel. Use **Time series panel** to
 reopen it and **Open plot directory** to access the saved files.
 
+## Compare result layers between models
+
+Use **Compare models** to subtract one loaded model group from another.
+Select two top-level model groups from the dialog. The second group is
+subtracted from the first group. Use Ctrl-click in the layer list to select
+multiple result layers in one comparison run.
+
+Available comparisons:
+
+- `fou_maximum_velocity_1d_nodes` by `element_id`
+- `fou_maximum_velocity_2d_faces` by `source_index` after matching 2D mesh geometry
+- `fou_maximum_waterdepth_2d_faces` by `source_index` after matching 2D mesh geometry
+- `his_maximum_velocity_observation_points` by `station_id`
+- `his_maximum_velocity_structures` by `structure_id`
+
+Only IDs present in both layers are exported to the comparison layer.
+For 2D face comparisons, subtraction is skipped and a warning is shown when
+the meshes do not have the same geometry.
+The plugin writes the scratch comparison layer to a top-level group named
+`comparison_<model_1>_<model_2>` and keeps the compared layer name
+(for example `fou maximum velocity 1d nodes`).
+
 ## Configure the runtime and layer layout
 
 **Runtime** shows the launcher path, version, Git revision and status. Select
