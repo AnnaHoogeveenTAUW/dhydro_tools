@@ -11,7 +11,7 @@ from ._geopackage import geopackage_destination, write_geopackage
 from ._model import model_files
 from ._model_mesh import read_model_network
 from ._observations import read_observation_points
-from ._structures import read_structures
+from ._structures import read_structures, structure_result_lines
 
 
 class Model:
@@ -79,6 +79,9 @@ class Model:
     def structures(self) -> Mapping[str, GeoDataFrame]:
         """Look up a fresh working table by normalized structure type."""
         return _StructureTables(self._structures, self.crs)
+
+    def _structure_result_lines(self):
+        return structure_result_lines(self._structures, self._branches)
 
     def to_geopackage(self, output_path) -> Path:
         """Export the inspected model data to a new styled GeoPackage."""

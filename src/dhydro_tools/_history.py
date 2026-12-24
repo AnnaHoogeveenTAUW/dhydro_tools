@@ -31,21 +31,35 @@ class StructurePeaks:
     geometries: np.ndarray
     time: TimeAxis
     peaks: Peaks
+    geometry_unwritten: bool
+
+
+def _structure_identifiers(variables):
+    identifiers = {}
+    for name, var in variables.items():
+        prefix, _, suffix = name.rpartition("_")
+        if not prefix or prefix == "station":
+            continue
+        if suffix == "id" or (
+            suffix == "name" and f"{prefix}_id" not in variables
+            and getattr(var, "cf_role", "").casefold() == "timeseries_id"
+        ):
+            identifiers[prefix] = var
+    return identifiers
 
 
 def read_structure_peaks(header, path, requested_crs):
     """Reduce named structure speed series and retain their HIS geometries."""
     groups = []
-    names = {name.casefold(): name for name in header.variables}
+    identifiers = _structure_identifiers({name.casefold(): var for name, var in header.variables.items()})
     spatial_variables = []
     xy_variables = []
     time_axes = {}
     for name, var in header.variables.items():
         prefix, separator, quantity = name.lower().rpartition("_")
-        id_name = names.get(f"{prefix}_id")
-        if not (separator and quantity == "velocity" and id_name and prefix != "station"):
+        ids_var = identifiers.get(prefix)
+        if not (separator and quantity == "velocity") or ids_var is None:
             continue
-        ids_var = header[id_name]
         dimension = ids_var.dimensions[0] if ids_var.ndim else None
         time_name = _time_coordinate(header, var, dimension)
         if var.ndim != 2 or dimension not in var.dimensions or not time_name:
@@ -70,6 +84,7 @@ def read_structure_peaks(header, path, requested_crs):
         shapes, container, axes = _feature_geometries(header, var, dimension, slice(0, size))
         groups.append(StructurePeaks(
             _STRUCTURE_TYPES.get(prefix, prefix), name, units, ids, shapes, time, peaks,
+            container is not None and not axes,
         ))
         spatial_variables.extend([var, container, *axes])
         xy_variables.extend(axes)
@@ -181,7 +196,15 @@ def _feature_geometries(dataset, var, dimension, section):
     if count_name:
         count_var = variable(dataset, count_name)
         prefix = np.ma.asarray(count_var[:section.stop])
-        if count_var.dimensions != (dimension,) or prefix.dtype.kind not in "iu" or prefix.mask.any() or (prefix < 0).any():
+        if count_var.dimensions != (dimension,) or prefix.dtype.kind not in "iu":
+            raise ValueError(f"{name}: invalid node counts on {dimension}")
+        if (shape_type == "line" and not getattr(container, "part_node_count", "")
+                and len(prefix) and np.ma.getmaskarray(prefix).all()
+                and np.ma.getmaskarray(count_var[:]).all()
+                and axes[0].ndim == 1 and axes[0].dimensions == axes[1].dimensions
+                and all(np.ma.getmaskarray(axis[:]).all() for axis in axes)):
+            return np.full(size, None, dtype=object), container, ()
+        if prefix.mask.any() or (prefix < 0).any():
             raise ValueError(f"{name}: invalid node counts on {dimension}")
         start = int(prefix[:section.start].sum())
         counts = prefix[section.start:]

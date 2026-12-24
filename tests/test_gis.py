@@ -12,7 +12,9 @@ from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
+import numpy as np
 from netCDF4 import Dataset
+from pyogrio import read_dataframe
 from test_export import write_mesh2d, write_network
 from test_time_series import _hydraulic_history, _hydraulic_map
 
@@ -54,6 +56,35 @@ class GISExportTest(unittest.TestCase):
         with closing(sqlite3.connect(self.out / "results/fm-river.gpkg")) as db:
             self.assertGreater(db.execute("SELECT COUNT(*) FROM layer_styles").fetchone()[0], 0)
         self.assertEqual(gis.validate(self.out)["status"], "current")
+
+    def test_structure_velocity_gis_keeps_his_lines_and_fills_missing_lines_from_model(self):
+        self.mdu.write_text(
+            "[Geometry]\nnetFile=network.nc\nstructureFile=structures.ini\n[Output]\nOutputDir=out\n",
+            encoding="utf-8",
+        )
+        self.mdu.with_name("structures.ini").write_text(
+            "[Structure]\nid=W-runs\ntype=weir\nbranchId=bend\nchainage=80\ncrestLevel=1\ncrestWidth=2\n"
+            "[Structure]\nid=C\ntype=compound\nnumStructures=1\nstructureIds=W-runs\n",
+            encoding="utf-8",
+        )
+        _hydraulic_history(self.his)
+        layer = "his_maximum_velocity_structures"
+        result = self.out / "results/fm-river.gpkg"
+        gis.export(self.mdu, self.out, results=True)
+        native = read_dataframe(result, layer=layer).set_index("structure_id")
+        self.assertEqual(native.loc["W-runs", "geometry"].wkt, "LINESTRING (0 0, 1 0)")
+
+        with Dataset(self.his, "a") as data:
+            data.renameVariable("weirgen_id", "weirgen_name")
+            for name in ("counts", "line_x", "line_y"):
+                data[name][:] = np.ma.masked
+        doc = gis.rebuild(self.out)
+        fallback = read_dataframe(result, layer=layer).set_index("structure_id")
+        self.assertEqual(fallback.loc["W-runs", "geometry"].wkt, "LINESTRING (0 37.5, 0 40, 2.5 40)")
+        self.assertTrue(fallback.loc["C", "geometry"].equals(fallback.loc["W-runs", "geometry"]))
+        self.assertEqual(fallback.loc["W-runs", "max_velocity_m_s"], native.loc["W-runs", "max_velocity_m_s"])
+        self.assertIsNone(fallback.loc["W-dry", "geometry"])
+        self.assertIn("structure_line_fallback", [item["code"] for item in doc["diagnostics"]])
 
     def dimr(self, config, *inputs):
         declarations = "".join(

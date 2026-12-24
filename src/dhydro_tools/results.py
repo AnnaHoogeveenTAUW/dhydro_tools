@@ -247,6 +247,11 @@ class Results:
             peaks._skip("no structure velocity series with corresponding structure IDs",
                         domain="structures", location="structure", layer_name=_STRUCTURES, warn=station is None)
         for group in groups:
+            if group.geometry_unwritten:
+                peaks._messages.append(
+                    f"{self._path.name}: {group.variable} line geometry is unwritten; "
+                    "exporting velocity values without geometry."
+                )
             points = _point_geometries(group)
             for layer in (_STRUCTURES, _STRUCTURE_POINTS):
                 selected = points if layer == _STRUCTURE_POINTS else ~points

@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from ._history import _STRUCTURE_TYPES, _feature_geometries, station_geometries
+from ._history import _STRUCTURE_TYPES, _feature_geometries, _structure_identifiers, station_geometries
 from ._map import computational_topologies, mesh_description, mesh_variable
 from ._mesh_geometry import (
     _axes,
@@ -272,9 +272,8 @@ def locate_history(dataset, selection):
         ids = names.get("station_id", names.get("station_name"))
         var = [("", ids)] if ids is not None else []
     else:
-        var = [(name[:-3], ids) for name, ids in names.items()
-               if name.endswith("_id") and name != "station_id"
-               and any(name[:-3] + suffix in names for suffix in _STRUCTURE_SUFFIXES)]
+        var = [(prefix, ids) for prefix, ids in _structure_identifiers(names).items()
+               if any(prefix + suffix in names for suffix in _STRUCTURE_SUFFIXES)]
     matches = []
     for prefix, ids in var:
         structure_type = _STRUCTURE_TYPES.get(prefix, prefix)

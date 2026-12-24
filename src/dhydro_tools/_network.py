@@ -5,6 +5,7 @@ import numpy as np
 from pyproj import CRS
 from pyproj.exceptions import CRSError
 from shapely.geometry import LineString, Point
+from shapely.ops import substring
 
 
 class MissingSourceCRS(ValueError):
@@ -68,6 +69,14 @@ class Branch:
             *xy[segment], azimuth[segment], distance - segment_start
         )
         return Point(np.array([x, y]) / degrees)
+
+    def structure_segment(self, chainage):
+        """Return a short segment centered on a structure chainage in metres."""
+        center = self.checked_offset(chainage, "m")
+        half_length = 5 / _metres_per_unit(self.length_units)
+        start = max(0, center - half_length) / self.length
+        end = min(self.length, center + half_length) / self.length
+        return substring(self.geometry, start, end, normalized=True)
 
 
 def _read_branches(dataset):

@@ -6,10 +6,12 @@ import os
 import re
 import shutil
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pandas as pd
+from geopandas import GeoSeries
 from netCDF4 import Dataset
 from pyogrio import write_dataframe
 
@@ -54,7 +56,27 @@ def _dimr_tables(path, inventory):
     write("exchanges", items, ["coupling", "source", "target"])
 
 
-def _results(manifest, directory, entry, component, name, crs, model_faces):
+def _fill_structure_lines(peaks, model_lines, model_crs):
+    if model_lines and model_crs != peaks._structure_crs:
+        lines = GeoSeries(model_lines, crs=model_crs).to_crs(peaks._structure_crs)
+        model_lines = lines.to_dict()
+    filled = remaining = 0
+    groups = []
+    for group in peaks._structures:
+        geometries = group.geometries.copy()
+        for index, structure_id in enumerate(group.ids):
+            if geometries[index] is None:
+                geometries[index] = model_lines.get(structure_id)
+                if geometries[index] is None:
+                    remaining += 1
+                else:
+                    filled += 1
+        groups.append(replace(group, geometries=geometries))
+    peaks._structures = groups
+    return filled, remaining
+
+
+def _results(manifest, directory, entry, component, name, crs, model_faces, model_lines, model_geometry_crs):
     available = []
     missing = []
     component["time_series"] = {}
@@ -78,6 +100,14 @@ def _results(manifest, directory, entry, component, name, crs, model_faces):
                                                       component=component["id"], category="result_read_error"))
             continue
         available.append(peaks)
+        if kind == "his" and peaks._structures:
+            filled, remaining = _fill_structure_lines(peaks, model_lines, model_geometry_crs)
+            if filled or remaining:
+                manifest["diagnostics"].append(diagnostic(
+                    "structure_line_fallback",
+                    f"Used model lines for {filled} HIS structures; {remaining} structures still have no geometry.",
+                    source=source, component=component["id"], category="warning",
+                ))
         if not peaks.layers:
             for row in peaks._rows:
                 reason = row["message"].removeprefix(path.name + ": ")
@@ -136,10 +166,12 @@ def _build(entry, directory, output, crs, model_directory, *, results):
             ))
         model.to_geopackage(directory / relative)
         faces = model.mesh2d_faces if results else None
+        model_lines = model._structure_result_lines() if results and component["results"].get("his") else {}
+        model_geometry_crs = model.crs
         del model
         catalog.describe(manifest, directory, relative, component["id"], "Model")
         if results:
-            _results(manifest, directory, entry, component, name, model_crs, faces)
+            _results(manifest, directory, entry, component, name, model_crs, faces, model_lines, model_geometry_crs)
         del faces
     inventory.check_unchanged()
     catalog.write(directory, manifest)

@@ -201,3 +201,30 @@ def _locate_compounds(rows, members_by_compound, files):
             geometry is not None and first.equals(geometry) for geometry in geometries[1:]
         ):
             rows[group_id]["geometry"] = first
+
+
+def structure_result_lines(structures, branches):
+    """Use configured lines or short branch segments for uniquely located structures."""
+    rows = {row["id"]: row for group in structures.values() for row in group}
+    lines = {}
+
+    def find(structure_id):
+        if structure_id not in lines:
+            row = rows[structure_id]
+            geometry = row["geometry"]
+            if isinstance(geometry, LineString):
+                lines[structure_id] = geometry
+            elif "branchId" in row and "chainage" in row:
+                segment = branches[row["branchId"]].structure_segment(row["chainage"])
+                lines[structure_id] = segment if isinstance(segment, LineString) else None
+            elif members := row.get("structureIds"):
+                candidates = [find(member) for member in members]
+                first = candidates[0]
+                lines[structure_id] = first if first is not None and all(
+                    line is not None and first.equals(line) for line in candidates[1:]
+                ) else None
+            else:
+                lines[structure_id] = None
+        return lines[structure_id]
+
+    return {structure_id: line for structure_id in rows if (line := find(structure_id)) is not None}

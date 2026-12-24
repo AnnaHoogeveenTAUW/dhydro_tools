@@ -138,6 +138,47 @@ class StructureResultTest(unittest.TestCase):
         self.assertEqual(len(read_dataframe(output, layer="his_maximum_velocity_structures")), 4)
         self.assertEqual(len(read_dataframe(output, layer="fou_maximum_velocity_1d_nodes")), 4)
 
+    def test_structure_names_marked_as_timeseries_ids_work_for_results_and_plots(self):
+        _make_history(self.history)
+        with Dataset(self.history, "a") as data:
+            data.renameVariable("weirgen_id", "weirgen_name")
+            data.renameVariable("cmpstru_id", "cmpstru_name")
+            data["cmpstru_name"].delncattr("cf_role")
+            _variable(data, "bridge_name", str, ("bridges",), np.array(["Bridge display name"], dtype=object),
+                      cf_role="timeseries_id")
+
+        source = Results.read(self.history, source="his")
+        peaks = source.maximum_velocity()
+        layer = "his_maximum_velocity_structures"
+        lines = peaks.to_geodataframe(layer).set_index("structure_id")
+        self.assertEqual(set(lines.index), {"W-runs", "W-dry", "W-zero"})
+        self.assertEqual(lines.loc["W-runs", "max_velocity_m_s"], 13)
+        points = peaks.to_geodataframe("his_maximum_velocity_structure_points")
+        self.assertEqual(points.structure_id.tolist(), ["B"])
+        frame = source.time_series(layer=layer, source_index=0, structure_type="weir")
+        self.assertEqual(frame.attrs["location"]["id"], "W-runs")
+        self.assertEqual(frame.iloc[1].velocity_m_s, 13)
+
+    def test_unwritten_structure_lines_export_values_but_partial_geometry_is_rejected(self):
+        _make_history(self.history)
+        with Dataset(self.history, "a") as data:
+            for name in ("counts", "line_x", "line_y"):
+                data[name][:] = np.ma.masked
+        source = Results.read(self.history, source="his")
+        layer = "his_maximum_velocity_structures"
+        with self.assertWarnsRegex(UserWarning, "weirgen_velocity line geometry is unwritten"):
+            peaks = source.maximum_velocity()
+        frame = peaks.to_geodataframe(layer).set_index("structure_id")
+        self.assertIsNone(frame.loc["W-runs", "geometry"])
+        self.assertEqual(frame.loc["W-runs", "max_velocity_m_s"], 13)
+        series = source.time_series(layer=layer, source_index=0, structure_type="weir")
+        self.assertEqual(series.iloc[1].velocity_m_s, 13)
+
+        with Dataset(self.history, "a") as data:
+            data["line_x"][0] = 0
+        with self.assertRaisesRegex(ValueError, "invalid node counts"):
+            Results.read(self.history, source="his").maximum_velocity()
+
     def test_station_vectors_share_time_and_keep_original_positions(self):
         _make_history(self.history)
         with Dataset(self.history, "a") as data:

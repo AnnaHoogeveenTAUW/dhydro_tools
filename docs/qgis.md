@@ -84,6 +84,12 @@ Available comparisons:
 - `his_maximum_velocity_observation_points` by `station_id`
 - `his_maximum_velocity_structures` by `structure_id`
 
+HIS structure identifiers come from `*_id` fields or, if absent, `*_name`
+fields marked as time-series IDs in the NetCDF file. Existing HIS geometry is
+preserved. When it is missing, the GIS export uses a matching model line or
+a segment of the model branch extending up to 5 m on either side of the
+structure. Unmatched records remain available in the attribute table.
+
 For non-mesh layers, only IDs present in both layers are compared.
 For 2D meshes in the same CRS, cells are paired one-to-one by identical
 footprints, even if they have different cell IDs. The output keeps the first
