@@ -142,6 +142,7 @@ class CompareModelsDialog(QDialog):
         ("fou_maximum_velocity_1d_nodes", "FOU maximum velocity 1d nodes"),
         ("fou_maximum_velocity_2d_faces", "FOU maximum velocity 2d faces"),
         ("fou_maximum_waterdepth_2d_faces", "FOU maximum waterdepth 2d faces"),
+        ("mesh2d_faces", "2D mesh faces (bed levels)"),
         ("his_maximum_velocity_observation_points", "HIS maximum velocity observation points"),
         ("his_maximum_velocity_structures", "HIS maximum velocity structures"),
     )
@@ -159,14 +160,14 @@ class CompareModelsDialog(QDialog):
         layout.addWidget(self.first_model)
         layout.addWidget(QLabel("Second model group (subtracted)"))
         layout.addWidget(self.second_model)
-        layout.addWidget(QLabel("Result layer (Ctrl-click for multiple)"))
+        layout.addWidget(QLabel("Layer to compare (Ctrl-click for multiple)"))
         self.result_layers = QListWidget()
         self.result_layers.setSelectionMode(QAbstractItemView.ExtendedSelection)
         for key, label in self.LAYERS:
             self.result_layers.addItem(label)
             self.result_layers.item(self.result_layers.count() - 1).setData(Qt.UserRole, key)
         layout.addWidget(self.result_layers)
-        self.selected = QLabel("No result layer selected.")
+        self.selected = QLabel("No layer selected.")
         self.selected.setTextFormat(Qt.PlainText)
         self.selected.setWordWrap(True)
         layout.addWidget(self.selected)
@@ -226,11 +227,11 @@ class CompareModelsDialog(QDialog):
     def _set_selection(self, current, _previous):
         selected = self.result_layers.selectedItems()
         if not selected:
-            self.selected.setText("No result layer selected.")
+            self.selected.setText("No layer selected.")
         elif len(selected) == 1:
             self.selected.setText(f"Selected: {selected[0].text()}")
         else:
-            self.selected.setText(f"Selected {len(selected)} result layers.")
+            self.selected.setText(f"Selected {len(selected)} layers.")
 
     def _update_compare_enabled(self):
         first, second = self.selected_groups()

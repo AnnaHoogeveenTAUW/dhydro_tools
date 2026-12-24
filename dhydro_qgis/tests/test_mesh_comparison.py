@@ -1,8 +1,11 @@
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
+from qgis.PyQt.QtCore import Qt
 from qgis.core import QgsApplication, QgsFeature, QgsGeometry, QgsProject, QgsVectorLayer
 
+from dhydro_qgis import project as layers
+from dhydro_qgis.dialogs import CompareModelsDialog
 from dhydro_qgis.plugin import DHydroPlugin
 
 
@@ -30,8 +33,8 @@ class MeshComparisonTest(unittest.TestCase):
         dialog.selected_layers.return_value = [_RESULT]
         self.plugin.message = Mock()
 
-    def _face_layer(self, rows, crs="EPSG:28992"):
-        layer = QgsVectorLayer(f"Polygon?crs={crs}&field=source_index:integer&field=max_waterdepth_m:double",
+    def _face_layer(self, rows, crs="EPSG:28992", value_field="max_waterdepth_m"):
+        layer = QgsVectorLayer(f"Polygon?crs={crs}&field=source_index:integer&field={value_field}:double",
                                _RESULT, "memory")
         features = []
         for key, value, wkt in rows:
@@ -67,6 +70,35 @@ class MeshComparisonTest(unittest.TestCase):
         feature, = node.layer().getFeatures()
         self.assertEqual(feature["difference"], 6)
         self.plugin.message.assert_called_once_with("Created 1 comparison layer(s) in comparison_Old_New.")
+
+    def test_bed_level_option_compares_loaded_model_faces_without_results(self):
+        first, second = self.plugin.compare_models_dialog.selected_groups()
+        left = self._face_layer([(0, -2.5, _CELL), (1, 100, _ADJACENT_CELL)], value_field="bed_level")
+        right = self._face_layer([(2, -1, _REVERSED_CELL)], value_field="bed_level")
+        record = {"name": "mesh2d_faces", "product": "model/fm.gpkg", "id": "model/fm.gpkg/mesh2d_faces"}
+        for group, layer in [(first, left), (second, right)]:
+            group.setCustomProperty(layers.EXPORT, f"{group.name()}/manifest.json")
+            layer.setName("faces")
+            self.project.addMapLayer(layer, False)
+            node = group.addGroup("2d mesh").addLayer(layer)
+            node.setCustomProperty(layers.LAYER, record["id"])
+
+        dialog = self.plugin.compare_models_dialog = CompareModelsDialog(None)
+        self.addCleanup(dialog.close)
+        dialog.set_models([(first.name(), first), (second.name(), second)], first=first)
+        item, = dialog.result_layers.findItems("2D mesh faces (bed levels)", Qt.MatchExactly)
+        dialog.result_layers.setCurrentItem(item)
+        with patch("dhydro_qgis.plugin.read_catalog", return_value={"layers": [record]}):
+            self.plugin._compare_models()
+
+        node, = self.project.layerTreeRoot().findGroup("comparison_Old_New").findLayers()
+        self.assertEqual(node.name(), "2D mesh bed levels")
+        feature, = node.layer().getFeatures()
+        self.assertEqual((feature["source_index"], feature["difference"]), (0, -1.5))
+        self.plugin.message.assert_any_call(
+            "mesh2d_faces: comparison cropped to matching cells (1 shared). Cells excluded: Old (1), New (0).",
+            warning=True,
+        )
 
     def test_mesh_failures_report_reason_codes(self):
         left = self._face_layer([(0, 10, _CELL)])

@@ -42,7 +42,7 @@ TITLE = "D-HYDRO Tools"
 ICON = Path(__file__).with_name("icon.svg")
 _DIFFERENCE_FIELD = "difference"
 _VELOCITY_BREAKS = [-float("inf"), -1.0, -0.5, -0.3, -0.1, -0.05, 0.05, 0.1, 0.3, 0.5, 1.0, float("inf")]
-_WATERDEPTH_BREAKS = [-float("inf"), -1.0, -0.5, -0.3, -0.1, -0.05, 0.05, 0.1, 0.3, 0.5, 1.0, float("inf")]
+_LEVEL_BREAKS = [-float("inf"), -1.0, -0.5, -0.3, -0.1, -0.05, 0.05, 0.1, 0.3, 0.5, 1.0, float("inf")]
 _COMPARE_SPECS = {
     "fou_maximum_velocity_1d_nodes": {
         "id_field": "element_id",
@@ -59,8 +59,16 @@ _COMPARE_SPECS = {
     "fou_maximum_waterdepth_2d_faces": {
         "id_field": "source_index",
         "value_field": "max_waterdepth_m",
-        "breaks": _WATERDEPTH_BREAKS,
+        "breaks": _LEVEL_BREAKS,
         "match_faces": True,
+    },
+    "mesh2d_faces": {
+        "product": "model",
+        "id_field": "source_index",
+        "value_field": "bed_level",
+        "breaks": _LEVEL_BREAKS,
+        "match_faces": True,
+        "output_name": "2D mesh bed levels",
     },
     "his_maximum_velocity_observation_points": {
         "id_field": "station_id",
@@ -591,7 +599,7 @@ class DHydroPlugin:
             raise ValueError("Select two different model groups to compare.")
         selected_layers = dialog.selected_layers()
         if not selected_layers:
-            raise ValueError("Select one or more result layers for comparison.")
+            raise ValueError("Select one or more layers for comparison.")
         dialog.set_busy(True)
         QApplication.processEvents()
         try:
@@ -630,7 +638,7 @@ class DHydroPlugin:
                     if not pairs:
                         self.message(f"{layer_name}: no shared IDs were found.", warning=True)
                         continue
-                compared_name = layer_name.replace("_", " ")
+                compared_name = spec.get("output_name", layer_name.replace("_", " "))
                 layer = self._difference_layer(
                     first_layer, compared_name, pairs, left, right, spec["id_field"], spec["value_field"]
                 )
@@ -659,15 +667,18 @@ class DHydroPlugin:
     def _comparison_layer(self, group, layer_name):
         directory = layers.export_directory(self.project, group)
         manifest = read_catalog(directory)
-        records = [item for item in manifest["layers"] if item["name"] == layer_name and product_role(item) == "results"]
+        role = _COMPARE_SPECS[layer_name].get("product", "results")
+        hint = "Import results first." if role == "results" else "Check that the model export contains 2D faces."
+        records = [item for item in manifest["layers"] if item["name"] == layer_name and product_role(item) == role]
         if not records:
-            raise ValueError(f"{group.name()}: missing result layer {layer_name}. Import results first.")
+            raise ValueError(f"{group.name()}: missing layer {layer_name}. {hint}")
         if len(records) > 1:
             raise ValueError(f"{group.name()}: multiple layers named {layer_name}. Compare one FM component at a time.")
         record = records[0]
         nodes = [node for node in layers.managed_layers(group) if node.customProperty(layers.LAYER) == record["id"]]
         if not nodes or nodes[0].layer() is None:
-            raise ValueError(f"{group.name()}: layer {layer_name} is not loaded. Import results first.")
+            reopen_hint = hint if role == "results" else "Reload the model export."
+            raise ValueError(f"{group.name()}: layer {layer_name} is not loaded. {reopen_hint}")
         return nodes[0].layer()
 
     @staticmethod

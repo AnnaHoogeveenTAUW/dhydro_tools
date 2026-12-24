@@ -147,11 +147,12 @@ def exercise():
         "FOU maximum velocity 1d nodes",
         "FOU maximum velocity 2d faces",
         "FOU maximum waterdepth 2d faces",
+        "2D mesh faces (bed levels)",
         "HIS maximum velocity observation points",
         "HIS maximum velocity structures",
     ]
-    compare.result_layers.setCurrentRow(1)
-    assert compare.selected_layer() == "velocity_2d_faces_maximum"
+    compare.result_layers.setCurrentRow(3)
+    assert compare.selected_layer() == "mesh2d_faces"
     compare.close()
     run("Validate GIS export")
     assert reports[-1][1]["status"] in ("current", "unverified"), reports

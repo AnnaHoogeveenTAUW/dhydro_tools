@@ -66,18 +66,21 @@ Drag the panel to move it, detach it to float, or resize it to fit your
 workspace. The SVG charts scale with the panel. Use **Time series panel** to
 reopen it and **Open plot directory** to access the saved files.
 
-## Compare result layers between models
+## Compare layers between models
 
 Use **Compare models** to subtract one loaded model group from another.
 Select two top-level model groups from the dialog. The second group is
 subtracted from the first group. Use Ctrl-click in the layer list to select
-multiple result layers in one comparison run.
+multiple layers in one comparison run.
 
 Available comparisons:
 
 - `fou_maximum_velocity_1d_nodes` by `element_id`
 - `fou_maximum_velocity_2d_faces` by matching cell footprints
 - `fou_maximum_waterdepth_2d_faces` by matching cell footprints
+- **2D mesh faces (bed levels)** by matching cell footprints in the model's
+  **faces** layer in **2d mesh** (`mesh2d_faces`). No result import is needed.
+  Use models with the same bed-level units and vertical datum.
 - `his_maximum_velocity_observation_points` by `station_id`
 - `his_maximum_velocity_structures` by `structure_id`
 
