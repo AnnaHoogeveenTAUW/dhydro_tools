@@ -1,9 +1,10 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from numbers import Integral
 
 import numpy as np
 import pandas as pd
 import shapely
+from netCDF4 import Dataset
 
 from ._history import _STRUCTURE_TYPES, _feature_geometries, _structure_identifiers, station_geometries
 from ._map import computational_topologies, mesh_description, mesh_variable
@@ -17,6 +18,51 @@ from ._mesh_geometry import (
     _read_xy,
     _rows,
 )
+from ._model import model_files
+from ._network import _ids, _indices, _mesh_branch_coordinates, _mesh_xy, _metres_per_unit, _numbers
+
+
+def _node_branch_positions(dataset, topology, mesh):
+    network = dataset.variables.get(getattr(topology, "coordinate_space", "network1d"))
+    branch_ids = mesh_variable(dataset, network, "branch_id", "branch_id", "branch_ids") if network is not None else None
+    if branch_ids is None:
+        raise ValueError(f"{topology.name}: missing network branch IDs for node matching")
+    ids = np.asarray(_ids(branch_ids))
+    refs, offsets = _mesh_branch_coordinates(dataset, topology, (topology.name,), _mesh_xy(dataset, topology))
+    if refs.dimensions != (mesh.dimension,) or offsets.dimensions != (mesh.dimension,):
+        raise ValueError(f"{topology.name}: branch positions must use the node dimension")
+    return ids[_indices(refs, len(ids))], _numbers(offsets) * _metres_per_unit(getattr(offsets, "units", "m"))
+
+
+def _match_model_node(dataset, mdu, node_id):
+    network_path, *_ = model_files(mdu)
+    positions = []
+    with Dataset(network_path, mode="r") as network:
+        for topology in computational_topologies(network):
+            if topology.topology_dimension != 1:
+                continue
+            mesh = mesh_description(network, topology, "node")
+            indices = _id_matches(_mesh_ids(network, topology, "node")[:1], mesh.dimension, mesh.size, node_id)
+            if indices:
+                branches, offsets = _node_branch_positions(network, topology, mesh)
+                positions.extend((branches[i], offsets[i]) for i in indices)
+    if len(positions) != 1 or not positions[0][0] or not np.isfinite(positions[0][1]):
+        raise ValueError(f"No unique model branch position for node {node_id!r}")
+    branch, offset = positions[0]
+    candidates = []
+    for topology in computational_topologies(dataset):
+        if topology.topology_dimension != 1:
+            continue
+        mesh = mesh_description(dataset, topology, "node")
+        native, _ = _mesh_ids(dataset, topology, "node")
+        branches, offsets = _node_branch_positions(dataset, topology, mesh)
+        for index in np.flatnonzero((branches == branch) & np.isclose(offsets, offset, atol=1e-6, rtol=0)):
+            site = _mesh_site(dataset, topology, mesh, int(index))
+            candidates.append((site, _native_id(native, mesh.dimension, int(index))))
+    if len(candidates) == 1 and candidates[0][1] is None:
+        return replace(candidates[0][0], identifier=node_id)
+    reason = "multiple MAP nodes match" if len(candidates) > 1 else "no eligible MAP node matches"
+    raise ValueError(f"No MAP node for {node_id!r}: {reason} by model branch ID and offset")
 
 MAP_LAYERS = {
     "map_maximum_velocity_1d_edges": ("1d", "edge"),
@@ -98,7 +144,7 @@ class Site:
     prefix: str = ""
 
 
-def locate_mesh(dataset, selection):
+def locate_mesh(dataset, selection, *, mdu=None):
     """Resolve the MAP element and the native elevation sites around it."""
     location = "face" if selection.kind == "xy" else selection.kind
     domain = selection.domain or {"node": "1d", "face": "2d"}.get(location)
@@ -120,6 +166,9 @@ def locate_mesh(dataset, selection):
             indices = _id_matches(ids, mesh.dimension, mesh.size, selection.value)
         candidates.extend(_mesh_site(dataset, topology, mesh, index) for index in indices)
 
+    matched_by_position = not candidates and mdu is not None and selection.kind == "node" and selection.layer is None
+    if matched_by_position:
+        candidates = [_match_model_node(dataset, mdu, selection.value)]
     if not candidates:
         if selection.kind == "xy":
             raise ValueError(f"No 2D face contains XY {selection.value}. For 1D use node_id or edge_id")
@@ -132,6 +181,8 @@ def locate_mesh(dataset, selection):
     topology = dataset[site.mesh.topology]
     axes = tuple(var for var in _axes(dataset, topology, site.kind) if var.dimensions == (site.dimension,))
     metadata = _site_info(site)
+    if matched_by_position:
+        metadata["method"] = "model branch ID and offset"
     if len(axes) == 2:
         values = _read_xy(axes, slice(site.index, site.index + 1))[0]
         if np.isfinite(values).all():

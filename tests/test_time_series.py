@@ -125,6 +125,28 @@ class TimeSeriesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Ambiguous HIS structure"):
             read_fm_timeseries(self.his, structure="W-runs")
 
+    def test_mdu_node_matches_blank_map_id_by_branch_and_offset_not_row(self):
+        network = self.root / "network.nc"
+        _hydraulic_map(network, two_d=False)
+        _hydraulic_map(self.map, two_d=False)
+        original = self.mdu.read_text(encoding="utf-8")
+        self.mdu.write_text("[Geometry]\nNetFile = network.nc\n" + original, encoding="utf-8")
+        for path, offsets, start_index in ((network, [0, 1, 2, 3], 1), (self.map, [0, 3, 2, 1], 0)):
+            with Dataset(path, "a") as data:
+                _variable(data, "ReachMesh_node_branch", "i4", ("knots",), [start_index] * 4,
+                          start_index=start_index)
+                _variable(data, "ReachMesh_node_offset", "f8", ("knots",), offsets, units="m")
+                if path == self.map:
+                    data["knot_names"][:] = np.array(["", "", "", ""], dtype=object)
+        frame = read_fm_timeseries(self.mdu, node_id="B", native_id_only=True)
+        self.assertEqual(frame.attrs["location"]["source_index"], 3)
+        self.assertEqual(frame.attrs["location"]["id"], "B")
+        self.assertEqual(frame.water_level_m.tolist(), [15, 15, 15])
+        with Dataset(self.map, "a") as data:
+            data["ReachMesh_node_offset"][2] = 1
+        with self.assertRaisesRegex(ValueError, "multiple MAP nodes match"):
+            read_fm_timeseries(self.mdu, node_id="B", native_id_only=True)
+
     def test_map_uses_endpoints_in_native_order_and_signed_flux(self):
         _hydraulic_map(self.map, two_d=False)
         frame = read_fm_timeseries(self.mdu, edge_id="94")

@@ -496,6 +496,11 @@ def _plot_source(entry, manifest, component, obj, verified):
     entry_source = Path(manifest["entrypoint"]).name
     _verify_plot_source(entry, manifest["sources"][entry_source]["sha256"], verified)
     _verify_plot_source(mdu, manifest["sources"][component["source"]]["sha256"], verified)
+    if "node_id" in obj:
+        network = next((ref["target"] for ref in manifest["references"]
+                        if ref["component"] == component["id"] and ref["role"] == "netfile"), None)
+        if network is not None:
+            _verify_plot_source((entry.parent / network).resolve(), manifest["sources"][network]["sha256"], verified)
     is_history = "station" in obj or "structure" in obj or obj.get("layer") in HIS_LAYERS
     kind = "his" if is_history else "map"
     source = component["results"][kind]
@@ -619,7 +624,8 @@ def plot(directory, objects, *, entrypoint=None, format="svg"):
                             and digest(output) == cached["plot_sha256"]):
                         products[relative] = cached
                         continue
-                    export_fm_plot(path, stage / relative, crs=product["crs"], **options)
+                    plot_input = (entry.parent / component["source"]).resolve() if "node_id" in obj else path
+                    export_fm_plot(plot_input, stage / relative, crs=product["crs"], **options)
                     product["plot_sha256"] = digest(stage / relative)
                     created[relative] = products[relative] = product
                 except (KeyError, OSError, TypeError, ValueError, RuntimeError) as error:

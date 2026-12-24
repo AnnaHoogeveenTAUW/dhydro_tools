@@ -46,7 +46,9 @@ def read_fm_timeseries(
     )
     _check_quantity(right_axis, signed_velocity)
     path = Path(input_path)
+    mdu = None
     if path.suffix.casefold() == ".mdu":
+        mdu = path
         files = result_files(path)
         path = files[selection.source]
         if not path.is_file():
@@ -57,7 +59,7 @@ def read_fm_timeseries(
     if re.search(r"_fou\.nc$", path.name, re.IGNORECASE):
         raise ValueError(f"{path.name}: FOUR stores maxima only. Use a MAP or HIS time-series file")
     run = Results.read(path, crs=crs, source=selection.source)
-    return read_selected(run, selection, right_axis, signed_velocity)
+    return read_selected(run, selection, right_axis, signed_velocity, mdu=mdu)
 
 
 def _check_quantity(right_axis, signed_velocity):
@@ -67,7 +69,7 @@ def _check_quantity(right_axis, signed_velocity):
         raise ValueError("signed_velocity applies to the velocity right axis")
 
 
-def read_selected(run, selection, right_axis, signed_velocity):
+def read_selected(run, selection, right_axis, signed_velocity, *, mdu=None):
     """Locate one element and read only its requested samples and profiles."""
     _check_quantity(right_axis, signed_velocity)
     if run._source_type == "fou":
@@ -80,7 +82,7 @@ def read_selected(run, selection, right_axis, signed_velocity):
             re.search(r"_fourier\d+_", name, re.IGNORECASE) for name in dataset.variables
         ):
             raise ValueError(f"{run._path.name}: FOUR stores maxima only. Use MAP or HIS time-series output")
-        series, location, clocks = _extract(dataset, selection, right_axis, signed_velocity, run._crs)
+        series, location, clocks = _extract(dataset, selection, right_axis, signed_velocity, run._crs, mdu=mdu)
         frame = _result_frame(series, location, clocks)
     run._check_source()
     return frame
@@ -94,9 +96,9 @@ class _Series:
     clock: str = ""
 
 
-def _extract(dataset, selection, right_axis, signed, requested_crs):
+def _extract(dataset, selection, right_axis, signed, requested_crs, *, mdu=None):
     if selection.source == "map":
-        site, profiles, location, spatial, axes = locate_mesh(dataset, selection)
+        site, profiles, location, spatial, axes = locate_mesh(dataset, selection, mdu=mdu)
     else:
         if getattr(dataset, "featureType", "").casefold() not in ("", "timeseries", "timeseriesprofile"):
             raise ValueError(f"{dataset.filepath()}: expected HIS time-series features")

@@ -65,7 +65,9 @@ export first.
 
 Drag the panel to move it, detach it to float, or resize it to fit your
 workspace. The SVG charts scale with the panel. Use **Time series panel** to
-reopen it and **Open plot directory** to access the saved files.
+reopen it and **Open plot directory** to access the saved files. If the MAP
+file leaves a calculation node's ID blank, the plugin can use a unique match
+on the model branch ID and offset instead.
 
 ## Compare layers between models
 
