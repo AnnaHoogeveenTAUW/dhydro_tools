@@ -44,6 +44,10 @@ Structures without a location still appear in the attribute table.
 
 - **Import results** adds result maps already saved in the export. If the
   export has no maps, the plugin offers to rebuild it with available results.
+  When the MAP file stores 1D water levels, **Results** includes
+  `map_maximum_waterlevel_1d_nodes`. It uses the same low-to-high Spectral
+  palette as bed levels and automatically labels the maxima in metres,
+  rounded to two decimal places.
 - **Validate GIS export** checks the source files and exporter revision.
   The report explains which sources changed or could not be verified.
 - **Rebuild GIS export** closes and reopens the plugin's layers. Surviving
@@ -86,6 +90,9 @@ Available comparisons:
   Use models with the same bed-level units and vertical datum.
 - `his_maximum_velocity_observation_points` by `station_id`
 - `his_maximum_velocity_structures` by `structure_id`
+- **MAP maximum water level at calculation nodes** by `node_id`. Each node
+  contributes its highest stored MAP water level, not its maximum depth.
+  Compare runs with the same vertical datum and comparable output windows.
 
 HIS structure identifiers come from `*_id` fields or, if absent, `*_name`
 fields marked as time-series IDs in the NetCDF file. Existing HIS geometry is
@@ -105,7 +112,7 @@ The plugin writes the scratch comparison layer to a top-level group named
 `comparison_<model_1>_<model_2>` and keeps the compared layer name
 (for example `fou maximum velocity 1d nodes`).
 Polygon mesh result and difference layers use light-gray hairline outlines.
-Difference layers use the PuOr color ramp. Maximum water-depth and bed-level
+Difference layers use the PuOr color ramp. Maximum water-level, maximum water-depth, and bed-level
 differences use class breaks at -0.50, -0.25, -0.10, -0.05, -0.01, 0.01,
 0.05, 0.10, 0.25, and 0.50 m, with open-ended outer classes.
 

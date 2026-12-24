@@ -135,7 +135,7 @@ def _speed(samples, source, positions):
     elif source.operation == "hypot":
         with np.errstate(over="ignore"):
             np.hypot(speed, samples[1], out=speed)
-    else:
+    elif source.operation != "signed":
         _check_magnitude(speed, source.names[0], positions)
     return speed
 

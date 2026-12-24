@@ -150,6 +150,7 @@ def exercise():
         "2D mesh faces (bed levels)",
         "HIS maximum velocity observation points",
         "HIS maximum velocity structures",
+        "MAP maximum water level at calculation nodes",
     ]
     compare.result_layers.setCurrentRow(3)
     assert compare.selected_layer() == "mesh2d_faces"

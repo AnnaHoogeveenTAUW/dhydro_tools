@@ -71,6 +71,27 @@ class MeshComparisonTest(unittest.TestCase):
         self.assertEqual(feature["difference"], 6)
         self.plugin.message.assert_called_once_with("Created 1 comparison layer(s) in comparison_Old_New.")
 
+    def test_water_level_comparison_uses_shared_node_ids_not_row_order(self):
+        def node_layer(rows):
+            layer = QgsVectorLayer(
+                "Point?crs=EPSG:28992&field=node_id:string&field=max_water_level_m:double", "levels", "memory",
+            )
+            features = []
+            for node_id, value in rows:
+                feature = QgsFeature(layer.fields())
+                feature.setAttributes([node_id, value])
+                feature.setGeometry(QgsGeometry.fromWkt("POINT (0 0)"))
+                features.append(feature)
+            self.assertTrue(layer.dataProvider().addFeatures(features)[0])
+            return layer
+
+        self.plugin.compare_models_dialog.selected_layers.return_value = ["map_maximum_waterlevel_1d_nodes"]
+        left = node_layer([("A", -1), ("B", 9)])
+        right = node_layer([("C", 99), ("A", -2)])
+        node, = self._compare(left, right)
+        feature, = node.layer().getFeatures()
+        self.assertEqual((feature["node_id"], feature["difference"]), ("A", 1))
+
     def test_bed_level_option_compares_loaded_model_faces_without_results(self):
         first, second = self.plugin.compare_models_dialog.selected_groups()
         left = self._face_layer([(0, -2.5, _CELL), (1, 100, _ADJACENT_CELL)], value_field="bed_level")

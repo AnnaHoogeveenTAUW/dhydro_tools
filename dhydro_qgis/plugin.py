@@ -45,6 +45,13 @@ _DIFFERENCE_FIELD = "difference"
 _VELOCITY_BREAKS = [-float("inf"), -1.0, -0.5, -0.3, -0.1, -0.05, 0.05, 0.1, 0.3, 0.5, 1.0, float("inf")]
 _LEVEL_BREAKS = [-float("inf"), -0.5, -0.25, -0.1, -0.05, -0.01, 0.01, 0.05, 0.1, 0.25, 0.5, float("inf")]
 _COMPARE_SPECS = {
+    "map_maximum_waterlevel_1d_nodes": {
+        "id_field": "node_id",
+        "value_field": "max_water_level_m",
+        "breaks": _LEVEL_BREAKS,
+        "match_faces": False,
+        "output_name": "Maximum water level at calculation nodes",
+    },
     "fou_maximum_velocity_1d_nodes": {
         "id_field": "element_id",
         "value_field": "max_velocity_m_s",

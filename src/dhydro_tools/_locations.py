@@ -67,6 +67,7 @@ def _match_model_node(dataset, mdu, node_id):
 MAP_LAYERS = {
     "map_maximum_velocity_1d_edges": ("1d", "edge"),
     "map_maximum_velocity_1d_nodes": ("1d", "node"),
+    "map_maximum_waterlevel_1d_nodes": ("1d", "node"),
     "map_maximum_velocity_2d_faces": ("2d", "face"),
 }
 STATION_LAYER = "his_maximum_velocity_observation_points"

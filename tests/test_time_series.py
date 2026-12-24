@@ -10,12 +10,15 @@ from xml.etree import ElementTree
 import numpy as np
 import pandas as pd
 from netCDF4 import Dataset
+from pyogrio import read_dataframe
 from test_history_results import _add_stations, _make_history, _make_station_history
 from test_results import _make_fourier, _make_map, _map_node_velocities, _variable
 
 from dhydro_tools import Results, export_fm_plot, read_fm_timeseries
+from dhydro_tools._map import mesh_description
 from dhydro_tools._plot import plot_time_series
 from dhydro_tools._plot_cli import main
+from dhydro_tools.gis import _waterlevel_node_ids
 
 _EDGE_LAYER = "map_maximum_velocity_1d_edges"
 _STRUCTURE_LAYER = "his_maximum_velocity_structures"
@@ -142,10 +145,27 @@ class TimeSeriesTest(unittest.TestCase):
         self.assertEqual(frame.attrs["location"]["source_index"], 3)
         self.assertEqual(frame.attrs["location"]["id"], "B")
         self.assertEqual(frame.water_level_m.tolist(), [15, 15, 15])
+        model_nodes = pd.DataFrame({"node_id": list("ABCD"), "branch_id": ["B1"] * 4,
+                                    "offset": [0, 1, 2, 3], "offset_units": ["m"] * 4})
+        with Dataset(self.map) as data:
+            mesh = mesh_description(data, data["ReachMesh"], "node")
+            self.assertEqual(_waterlevel_node_ids(data, mesh, model_nodes).tolist(), list("ADCB"))
         with Dataset(self.map, "a") as data:
             data["ReachMesh_node_offset"][2] = 1
         with self.assertRaisesRegex(ValueError, "multiple MAP nodes match"):
             read_fm_timeseries(self.mdu, node_id="B", native_id_only=True)
+
+    def test_maximum_water_level_preserves_signed_values_and_uses_current_samples(self):
+        _hydraulic_map(self.map, two_d=False)
+        with Dataset(self.map, "a") as data:
+            data["ReachMesh_s1"][1, :] = [-10, -4, -7]
+        peaks = Results.read(self.map).maximum_velocity()
+        layer = "map_maximum_waterlevel_1d_nodes"
+        gpkg = peaks.to_geopackage(self.root / "levels.gpkg")
+        frame = read_dataframe(gpkg, layer=layer).set_index("node_id")
+        self.assertEqual(frame.index.tolist(), list("ABCD"))
+        self.assertEqual(frame.max_water_level_m.tolist(), [3, -4, 12, 15])
+        self.assertEqual(frame.loc["B", "time_index"], 1)
 
     def test_map_uses_endpoints_in_native_order_and_signed_flux(self):
         _hydraulic_map(self.map, two_d=False)

@@ -7,8 +7,9 @@ import pandas as pd
 from netCDF4 import Dataset, num2date
 
 from ._history import station_velocity_source
-from ._locations import incident_edges, locate_history, locate_mesh, select_location
+from ._locations import Site, incident_edges, locate_history, locate_mesh, select_location
 from ._map import (
+    Velocity,
     _speed_factor,
     _time_coordinate,
     _unsupported_quantity,
@@ -236,6 +237,16 @@ def _series_label(info):
     if info["side"]:
         label += f" ({info['side']})"
     return label
+
+
+def node_waterlevel_source(dataset, mesh):
+    """Resolve the same current water-level field used by node time-series plots."""
+    site = Site("node", mesh.dimension, 0, None, mesh=mesh)
+    field, binding, factor, clock, reason = _scalar_field(dataset, site, "water", "")
+    if field is None:
+        return None, reason
+    dimension, index_set = binding
+    return Velocity((field.name,), "signed", dimension, clock, (field.units,), (factor,), index_set), ""
 
 
 def _scalar_field(dataset, site, quantity, side):

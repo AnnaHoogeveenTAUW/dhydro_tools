@@ -14,9 +14,9 @@ _SPECTRAL = (
 )
 
 
-def _bed_level_qml(qml, bed_levels):
+def _bed_level_qml(qml, bed_levels, *, field="bed_level"):
     root = ET.fromstring(qml)
-    template = root.find("./renderer-v2/symbols/symbol[@name='bed_level']")
+    template = root.find(f"./renderer-v2/symbols/symbol[@name='{field}']")
     if template is None:  # A user-supplied style is already complete.
         return qml
     symbols = root.find("./renderer-v2/symbols")
@@ -35,7 +35,7 @@ def _bed_level_qml(qml, bed_levels):
     colors = np.linspace(0, len(_SPECTRAL) - 1, len(upper_bounds)).round().astype(int)
     for i, (low, high) in enumerate(pairwise([breaks[0], *upper_bounds])):
         lower_op = ">=" if i == 0 else ">"
-        expression = f'"bed_level" {lower_op} {float(low)!r} AND "bed_level" <= {float(high)!r}'
+        expression = f'"{field}" {lower_op} {float(low)!r} AND "{field}" <= {float(high)!r}'
         label = f"{low:.6g} – {high:.6g}" if low != high else f"{low:.6g}"
         rules.insert(i, ET.Element("rule", symbol=str(i), filter=expression, label=label))
         symbol = deepcopy(template)

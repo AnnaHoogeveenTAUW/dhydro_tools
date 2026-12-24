@@ -145,6 +145,7 @@ class CompareModelsDialog(QDialog):
         ("mesh2d_faces", "2D mesh faces (bed levels)"),
         ("his_maximum_velocity_observation_points", "HIS maximum velocity observation points"),
         ("his_maximum_velocity_structures", "HIS maximum velocity structures"),
+        ("map_maximum_waterlevel_1d_nodes", "MAP maximum water level at calculation nodes"),
     )
 
     def __init__(self, parent):

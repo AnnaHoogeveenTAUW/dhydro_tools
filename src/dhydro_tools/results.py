@@ -30,7 +30,8 @@ from ._map import (
 )
 from ._mesh_geometry import MeshGeometry
 from ._model import result_files
-from ._styles import write_qml_styles
+from ._styles import _bed_level_qml, bundled_qml, write_qml_styles
+from ._timeseries import node_waterlevel_source
 from ._velocity import Peaks, read_fourier_peaks, reduce_velocity
 
 _GEOMETRY_BATCH_SIZE = 25_000
@@ -53,6 +54,7 @@ _STYLES = {
     "Polygon": "maximum_velocity_2d",
 }
 _FOU_WATERDEPTH_LAYER = "fou_maximum_waterdepth_2d_faces"
+_MAP_WATERLEVEL_LAYER = "map_maximum_waterlevel_1d_nodes"
 _FOU_WATERDEPTH_CLASSIFICATION = Classification(
     upper_bounds=(0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1.0),
     labels=("0–0.05 m", "0.05–0.1 m", "0.1–0.2 m", "0.2–0.4 m",
@@ -197,6 +199,27 @@ class Results:
                     peaks._skip(f"{selected}: computational mesh has no {location}s", **details)
                     continue
                 waterdepth_added = False
+                waterlevel_added = False
+                if not fourier and selected == "1d" and location == "node":
+                    level_source, level_reason = node_waterlevel_source(header, mesh)
+                    if level_source is not None:
+                        if level_source.time not in time_axes:
+                            time_axes[level_source.time] = read_time(header, level_source)
+                        level_time = time_axes[level_source.time]
+                        values = reduce_velocity(self._path, header, mesh.size, level_source, level_time)
+                        peaks._meshes[_MAP_WATERLEVEL_LAYER] = _MeshVelocity(
+                            mesh, level_source, level_time, values, "waterlevel",
+                        )
+                        peaks._rows.append(_available(
+                            self, domain=selected, location=location, layer_name=_MAP_WATERLEVEL_LAYER,
+                            mesh=mesh.topology, variables=json.dumps(level_source.names),
+                            input_units=json.dumps(level_source.units), operation="max(water_level)",
+                            output_units="m", legend="", **_time_summary(level_time),
+                        ))
+                        waterlevel_added = True
+                    else:
+                        peaks._skip(level_reason, warn=False, domain=selected, location=location,
+                                    layer_name=_MAP_WATERLEVEL_LAYER)
                 if fourier and selected == "2d" and location == "face":
                     depth_source, _ = fourier_waterdepth_source(header, mesh)
                     if depth_source is not None:
@@ -216,7 +239,7 @@ class Results:
                 if source is None:
                     # MAP node fields are optional when edge output is already available.
                     optional = source_type == "map" and location == "node" and "1d" in peaks.domains
-                    peaks._skip(reason, warn=not optional and not waterdepth_added, **details)
+                    peaks._skip(reason, warn=not optional and not waterdepth_added and not waterlevel_added, **details)
                     continue
                 if fourier:
                     time = None
@@ -370,7 +393,7 @@ class MaximumVelocity:
         )
 
 
-def _write_velocity(path, results, missing, classification, *, link_faces=None):
+def _write_velocity(path, results, missing, classification, *, link_faces=None, node_ids=None):
     legend = classification if classification is not None else Classification()
     summary = _summary(results, missing, legend)
     with geopackage_writer(path) as temporary:
@@ -388,14 +411,22 @@ def _write_velocity(path, results, missing, classification, *, link_faces=None):
                         style = _mesh_style(result, geometry_type)
                         model_indices = (link_faces(layer, geometry)
                                          if link_faces is not None and result.mesh.location == "face" else None)
+                        model_node_ids = (node_ids(header, result.mesh)
+                                          if node_ids is not None and result.metric == "waterlevel" else None)
                         for start in range(0, result.mesh.size, _GEOMETRY_BATCH_SIZE):
                             section = slice(start, min(start + _GEOMETRY_BATCH_SIZE, result.mesh.size))
                             frame = _frame(result, geometry, section, mesh_legend, value_field)
                             if model_indices is not None:
                                 frame["model_face_index"] = model_indices[section]
+                            if model_node_ids is not None:
+                                frame["node_id"] = model_node_ids[section]
                             write_dataframe(frame, temporary, layer=layer, driver="GPKG",
                                             geometry_type=geometry_type, append=start > 0)
-                        styles[layer] = mesh_legend._qml(style)
+                        styles[layer] = (
+                            _bed_level_qml(bundled_qml("map_maximum_waterlevel_1d_nodes.qml"),
+                                           result.peaks.speed, field=value_field)
+                            if result.metric == "waterlevel" else mesh_legend._qml(style)
+                        )
                         del frame, geometry
             for layer in peaks.layers:
                 if layer in peaks._meshes:
@@ -404,7 +435,7 @@ def _write_velocity(path, results, missing, classification, *, link_faces=None):
                 write_dataframe(frame, temporary, layer=layer, driver="GPKG", geometry_type=geometry_type)
                 styles[layer] = legend._qml(_STYLES[geometry_type])
         write_dataframe(summary, temporary, layer="result_summary", driver="GPKG")
-        write_qml_styles(temporary, styles, description="D-HYDRO maximum velocity")
+        write_qml_styles(temporary, styles, description="D-HYDRO maximum results")
         for peaks in results:
             peaks._run._check_source()
     return path
@@ -453,7 +484,8 @@ def _mesh_style(result, geometry_type):
 
 
 def _mesh_value_field(result):
-    return "max_waterdepth_m" if result.metric == "waterdepth" else "max_velocity_m_s"
+    return {"waterdepth": "max_waterdepth_m", "waterlevel": "max_water_level_m",
+            "velocity": "max_velocity_m_s"}[result.metric]
 
 
 def _summary(results, missing, classification):
@@ -538,11 +570,16 @@ def _file_identity(path):
 
 def _frame(result, geometry, section, classification, value_field):
     shapes, identifiers = geometry.batch(section)
+    if result.metric == "waterlevel":
+        classification = None
+        ids = identifiers.get("element_id")
+        identifiers["node_id"] = pd.array(ids if ids is not None else [None] * len(shapes), dtype="string")
+    columns = _peak_columns(result.peaks, result.time, section, classification, value_field)
     return gpd.GeoDataFrame(
         {
             "source_index": np.arange(section.start, section.stop, dtype="int64"),
             **identifiers,
-            **_peak_columns(result.peaks, result.time, section, classification, value_field),
+            **columns,
         },
         geometry=shapes, crs=geometry.crs,
     )
@@ -585,7 +622,6 @@ def _station_frame(station, classification):
 
 def _peak_columns(peaks, time, section, classification, value_field):
     speed = peaks.speed[section].copy()
-    class_ids, labels = classification._classes(speed)
     if time is None:
         # FOUR stores the value of the peak alone. The elapsed time and sample
         # count cannot be reconstructed from the analysis window.
@@ -598,12 +634,14 @@ def _peak_columns(peaks, time, section, classification, value_field):
         }
     else:
         time_columns = _peak_time_columns(peaks, time, section)
-    return {
+    columns = {
         value_field: speed,
         **time_columns,
-        "class_id": class_ids,
-        "class_label": pd.array(labels, dtype="string"),
     }
+    if classification is not None:
+        class_ids, labels = classification._classes(speed)
+        columns.update(class_id=class_ids, class_label=pd.array(labels, dtype="string"))
+    return columns
 
 
 def _peak_time_columns(peaks, time, section):

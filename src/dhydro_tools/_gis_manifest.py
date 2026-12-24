@@ -140,6 +140,8 @@ def describe(manifest, root, relative, component, group):
             layer["units"]["max_velocity_m_s"] = "m/s"
         if "max_waterdepth_m" in fields:
             layer["units"]["max_waterdepth_m"] = "m"
+        if "max_water_level_m" in fields:
+            layer["units"]["max_water_level_m"] = "m"
         if name in ("branches", "computational_nodes", "mesh2d_faces", "links_1d2d"):
             network = next((r["target"] for r in manifest["references"]
                             if r["component"] == component and r["role"] == "netfile"), None)
@@ -177,6 +179,8 @@ def describe(manifest, root, relative, component, group):
 
 def _relation_fields(layer, layers):
     name = layer["name"]
+    if name == "map_maximum_waterlevel_1d_nodes":
+        return ["node_id"], ["node_id"], [m for m in layers if m["name"] == "computational_nodes"]
     if name == "his_maximum_velocity_observation_points":
         return ["station_id"], ["name"], [m for m in layers if m["name"] == "observation_points"]
     if name.startswith("his_maximum_velocity_structure"):

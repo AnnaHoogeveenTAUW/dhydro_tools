@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import numpy as np
 import pandas as pd
 from geopandas import GeoSeries
 from netCDF4 import Dataset
@@ -23,9 +24,10 @@ from ._gis_sources import (
     Inventory, MultipleModelRoots, _component_path, components, diagnostic, digest, export_scope, identity,
     locator, model_root,
 )
-from ._locations import HIS_LAYERS
+from ._locations import HIS_LAYERS, _mesh_ids, _node_branch_positions
+from ._mesh_geometry import _identifier
 from ._model import result_files
-from ._network import MissingSourceCRS
+from ._network import MissingSourceCRS, _metres_per_unit
 from ._revision import generator
 from .results import Results, _missing, _write_velocity
 
@@ -76,7 +78,37 @@ def _fill_structure_lines(peaks, model_lines, model_crs):
     return filled, remaining
 
 
-def _results(manifest, directory, entry, component, name, crs, model_faces, model_lines, model_geometry_crs):
+def _waterlevel_node_ids(header, mesh, model_nodes):
+    topology = header[mesh.topology]
+    native, _ = _mesh_ids(header, topology, "node")
+    ids = _identifier(native, mesh.dimension, slice(0, mesh.size)).astype("string")
+    missing = ids.isna()
+    if not missing.any() or model_nodes.empty:
+        return ids
+    branches, offsets = _node_branch_positions(header, topology, mesh)
+    by_branch = {}
+    for branch, group in model_nodes.groupby("branch_id", sort=False):
+        metres = group.offset.to_numpy() * group.offset_units.map(_metres_per_unit).to_numpy()
+        order = np.argsort(metres)
+        by_branch[branch] = (metres[order], group.node_id.to_numpy()[order])
+    map_offsets = pd.DataFrame({"branch": branches, "offset": offsets})
+    for branch, group in map_offsets.groupby("branch", sort=False):
+        if branch not in by_branch:
+            continue
+        model_offsets, model_ids = by_branch[branch]
+        map_positions = np.sort(group.offset.to_numpy())
+        for index, offset in group.loc[group.index[missing[group.index]], "offset"].items():
+            if not np.isfinite(offset):
+                continue
+            limits = [offset - 1e-6, offset + 1e-6]
+            start, end = model_offsets.searchsorted(limits)
+            map_start, map_end = map_positions.searchsorted(limits)
+            if end - start == 1 and map_end - map_start == 1:
+                ids[index] = model_ids[start]
+    return ids
+
+
+def _results(manifest, directory, entry, component, name, crs, model_faces, model_lines, model_geometry_crs, model_nodes):
     available = []
     missing = []
     component["time_series"] = {}
@@ -124,7 +156,22 @@ def _results(manifest, directory, entry, component, name, crs, model_faces, mode
             indices, face_reports[layer] = match_faces(model_faces, geometry)
             return indices
 
-        _write_velocity(directory / relative, available, missing, None, link_faces=link_faces)
+        def node_ids(header, mesh):
+            try:
+                ids = _waterlevel_node_ids(header, mesh, model_nodes)
+            except ValueError as error:
+                manifest["diagnostics"].append(diagnostic(
+                    "waterlevel_node_matching", error, component=component["id"], category="warning",
+                ))
+                return None
+            if (unmatched := int(ids.isna().sum())):
+                manifest["diagnostics"].append(diagnostic(
+                    "waterlevel_node_matching", f"{unmatched} water-level nodes have no unique node ID.",
+                    component=component["id"], category="warning",
+                ))
+            return ids
+
+        _write_velocity(directory / relative, available, missing, None, link_faces=link_faces, node_ids=node_ids)
         catalog.describe(manifest, directory, relative, component["id"], "Results")
         catalog.describe_relations(manifest, directory, component["id"], face_reports)
     elif not available and len(missing) == len(component["results"]):
@@ -166,12 +213,13 @@ def _build(entry, directory, output, crs, model_directory, *, results):
             ))
         model.to_geopackage(directory / relative)
         faces = model.mesh2d_faces if results else None
+        nodes = model.computational_nodes if results else None
         model_lines = model._structure_result_lines() if results and component["results"].get("his") else {}
         model_geometry_crs = model.crs
         del model
         catalog.describe(manifest, directory, relative, component["id"], "Model")
         if results:
-            _results(manifest, directory, entry, component, name, model_crs, faces, model_lines, model_geometry_crs)
+            _results(manifest, directory, entry, component, name, model_crs, faces, model_lines, model_geometry_crs, nodes)
         del faces
     inventory.check_unchanged()
     catalog.write(directory, manifest)
