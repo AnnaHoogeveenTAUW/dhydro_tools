@@ -268,7 +268,7 @@ class ResultsTest(unittest.TestCase):
                 "SELECT styleQML FROM layer_styles WHERE f_table_name = 'fou_maximum_waterdepth_2d_faces' "
                 "AND useAsDefault = 1"
             ).fetchone()
-            self.assertIn("84,39,143,255", qml)
+            self.assertIn("8,29,88,255", qml)
 
     def test_fourier_refuses_ambiguous_maxima(self):
         source = self.root / "example_fou.nc"

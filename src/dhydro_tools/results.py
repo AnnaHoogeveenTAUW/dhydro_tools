@@ -57,7 +57,7 @@ _FOU_WATERDEPTH_CLASSIFICATION = Classification(
     upper_bounds=(0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 1.0),
     labels=("0–0.05 m", "0.05–0.1 m", "0.1–0.2 m", "0.2–0.4 m",
             "0.4–0.6 m", "0.6–0.8 m", "0.8–1 m", "> 1 m"),
-    colors=("#f7fbff", "#d3e5f5", "#a8d0eb", "#7db8e0", "#4f9dd2", "#2f80c2", "#1f4b99", "#54278f"),
+    colors=("#f7fbff", "#d3e5f5", "#a8d0eb", "#7db8e0", "#4f9dd2", "#2f80c2", "#1f4b99", "#081d58"),
 )
 _FOURIER_PERIOD = {
     "analysis_reference_date": "reference_date_in_yyyymmdd",
