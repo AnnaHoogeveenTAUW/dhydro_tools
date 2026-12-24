@@ -176,7 +176,7 @@ class ModelMeshTest(unittest.TestCase):
         cell = cells.find("./symbols/symbol[@name='outline']/layer")
         self.assertEqual(cell.get("class"), "SimpleFill")
         self.assertEqual(cell.find("./Option/Option[@name='style']").get("value"), "no")
-        self.assertEqual(cell.find("./Option/Option[@name='outline_width']").get("value"), "0.15")
+        self.assertEqual(cell.find("./Option/Option[@name='outline_width']").get("value"), "0")
         colors = []
         for rule in rules[:-1]:
             fill = cells.find(f"./symbols/symbol[@name='{rule.get('symbol')}']/layer/Option")

@@ -35,7 +35,8 @@ Structures without a location still appear in the attribute table.
 - **2D cells** use up to ten quantile classes between the lowest and highest
   stored bed levels, from blue to red on the Spectral ramp. `bed_level_units`
   gives the unit. Cells without a stored `bed_level`, including grids with
-  only corner levels, have no fill. Cell outlines appear at 1:1000 and closer.
+  only corner levels, have no fill. Light-gray hairline cell outlines appear
+  at 1:1000 and closer.
 - **1D–2D links** appear at 1:5000 and closer. Their dashed lines and two
   arrowheads mark the connection between a node and a cell.
 
@@ -101,6 +102,10 @@ a reason code, such as `MESH_NO_SHARED_FACES` or `MESH_CRS_MISMATCH`.
 The plugin writes the scratch comparison layer to a top-level group named
 `comparison_<model_1>_<model_2>` and keeps the compared layer name
 (for example `fou maximum velocity 1d nodes`).
+Polygon mesh result and difference layers use light-gray hairline outlines.
+Difference layers use the PuOr color ramp. Maximum water-depth and bed-level
+differences use class breaks at -0.50, -0.25, -0.10, -0.05, -0.01, 0.01,
+0.05, 0.10, 0.25, and 0.50 m, with open-ended outer classes.
 
 ## Configure the runtime and layer layout
 

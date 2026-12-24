@@ -6,7 +6,10 @@
         <layer class="SimpleFill" enabled="1">
           <Option type="Map">
             <Option type="QString" name="color" value="0,128,0,255"/>
-            <Option type="QString" name="outline_style" value="no"/>
+            <Option type="QString" name="outline_color" value="211,211,211,255"/>
+            <Option type="QString" name="outline_style" value="solid"/>
+            <Option type="QString" name="outline_width" value="0"/>
+            <Option type="QString" name="outline_width_unit" value="MM"/>
           </Option>
         </layer>
       </symbol>

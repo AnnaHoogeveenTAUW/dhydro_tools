@@ -18,9 +18,9 @@
         <layer class="SimpleFill" pass="1" enabled="1">
           <Option type="Map">
             <Option type="QString" name="style" value="no" />
-            <Option type="QString" name="outline_color" value="159,169,178,255" />
+            <Option type="QString" name="outline_color" value="211,211,211,255" />
             <Option type="QString" name="outline_style" value="solid" />
-            <Option type="QString" name="outline_width" value="0.15" />
+            <Option type="QString" name="outline_width" value="0" />
             <Option type="QString" name="outline_width_unit" value="MM" />
           </Option>
         </layer>

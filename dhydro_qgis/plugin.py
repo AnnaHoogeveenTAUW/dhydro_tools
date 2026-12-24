@@ -23,6 +23,7 @@ from qgis.core import (
     QgsProject,
     QgsRectangle,
     QgsRendererRange,
+    QgsSimpleFillSymbolLayer,
     QgsStyle,
     QgsSymbol,
     QgsVariantUtils,
@@ -42,7 +43,7 @@ TITLE = "D-HYDRO Tools"
 ICON = Path(__file__).with_name("icon.svg")
 _DIFFERENCE_FIELD = "difference"
 _VELOCITY_BREAKS = [-float("inf"), -1.0, -0.5, -0.3, -0.1, -0.05, 0.05, 0.1, 0.3, 0.5, 1.0, float("inf")]
-_LEVEL_BREAKS = [-float("inf"), -1.0, -0.5, -0.3, -0.1, -0.05, 0.05, 0.1, 0.3, 0.5, 1.0, float("inf")]
+_LEVEL_BREAKS = [-float("inf"), -0.5, -0.25, -0.1, -0.05, -0.01, 0.01, 0.05, 0.1, 0.25, 0.5, float("inf")]
 _COMPARE_SPECS = {
     "fou_maximum_velocity_1d_nodes": {
         "id_field": "element_id",
@@ -769,7 +770,7 @@ class DHydroPlugin:
 
     @staticmethod
     def _apply_difference_style(layer, breaks, line_width=None):
-        ramp = QgsStyle.defaultStyle().colorRamp("BrBG")
+        ramp = QgsStyle.defaultStyle().colorRamp("PuOr")
         bounds = [(-1.0e308 if value == -float("inf") else 1.0e308 if value == float("inf") else value)
                   for value in breaks]
         ranges = []
@@ -781,6 +782,11 @@ class DHydroPlugin:
             symbol = QgsSymbol.defaultSymbol(layer.geometryType())
             color = ramp.color(index / (count - 1)) if ramp is not None else QColor("#808080")
             symbol.setColor(color)
+            for part in symbol.symbolLayers():
+                if isinstance(part, QgsSimpleFillSymbolLayer):
+                    part.setStrokeColor(QColor("#d3d3d3"))
+                    part.setStrokeWidth(0)
+                    part.setStrokeStyle(Qt.SolidLine)
             if line_width is not None:
                 if hasattr(symbol, "setWidth"):
                     symbol.setWidth(line_width)
