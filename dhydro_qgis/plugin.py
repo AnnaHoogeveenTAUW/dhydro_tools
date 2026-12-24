@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import defaultdict
 from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -47,31 +48,31 @@ _COMPARE_SPECS = {
         "id_field": "element_id",
         "value_field": "max_velocity_m_s",
         "breaks": _VELOCITY_BREAKS,
-        "needs_same_mesh": False,
+        "match_faces": False,
     },
     "fou_maximum_velocity_2d_faces": {
         "id_field": "source_index",
         "value_field": "max_velocity_m_s",
         "breaks": _VELOCITY_BREAKS,
-        "needs_same_mesh": True,
+        "match_faces": True,
     },
     "fou_maximum_waterdepth_2d_faces": {
         "id_field": "source_index",
         "value_field": "max_waterdepth_m",
         "breaks": _WATERDEPTH_BREAKS,
-        "needs_same_mesh": True,
+        "match_faces": True,
     },
     "his_maximum_velocity_observation_points": {
         "id_field": "station_id",
         "value_field": "max_velocity_m_s",
         "breaks": _VELOCITY_BREAKS,
-        "needs_same_mesh": False,
+        "match_faces": False,
     },
     "his_maximum_velocity_structures": {
         "id_field": "structure_id",
         "value_field": "max_velocity_m_s",
         "breaks": _VELOCITY_BREAKS,
-        "needs_same_mesh": False,
+        "match_faces": False,
         "line_width": 0.6,
     },
 }
@@ -601,26 +602,49 @@ class DHydroPlugin:
                     self.message(f"Unsupported comparison layer: {layer_name}.", warning=True)
                     continue
                 spec = _COMPARE_SPECS[layer_name]
-                first_layer = self._comparison_layer(first_group, layer_name)
-                second_layer = self._comparison_layer(second_group, layer_name)
-                if first_layer.crs() != second_layer.crs():
-                    raise ValueError(f"{layer_name}: selected layers use different coordinate reference systems.")
-                left = self._feature_map(first_layer, spec["id_field"], spec["value_field"])
-                right = self._feature_map(second_layer, spec["id_field"], spec["value_field"])
-                if spec["needs_same_mesh"] and not self._same_mesh_geometry(left, right):
-                    self.message(f"{layer_name}: the two meshes do not have the same geometry.", warning=True)
+                match_faces = spec["match_faces"]
+                try:
+                    first_layer = self._comparison_layer(first_group, layer_name)
+                    second_layer = self._comparison_layer(second_group, layer_name)
+                    if first_layer.crs() != second_layer.crs():
+                        reason = "Selected layers use different coordinate reference systems."
+                        if not match_faces:
+                            raise ValueError(f"{layer_name}: {reason}")
+                        self.message(f"{layer_name}: [MESH_CRS_MISMATCH] {reason}", warning=True)
+                        continue
+                    left = self._feature_map(first_layer, spec["id_field"], spec["value_field"])
+                    right = self._feature_map(second_layer, spec["id_field"], spec["value_field"])
+                except ValueError as error:
+                    if not match_faces:
+                        raise
+                    self.message(f"{layer_name}: [MESH_INPUT_ERROR] {error}", warning=True)
                     continue
-                common = [key for key in left if key in right]
-                if not common:
-                    self.message(f"{layer_name}: no shared IDs were found.", warning=True)
-                    continue
+                if match_faces:
+                    try:
+                        pairs = self._mesh_face_pairs(left, right)
+                    except ValueError as error:
+                        self.message(f"{layer_name}: {error}", warning=True)
+                        continue
+                else:
+                    pairs = [(key, key) for key in left if key in right]
+                    if not pairs:
+                        self.message(f"{layer_name}: no shared IDs were found.", warning=True)
+                        continue
                 compared_name = layer_name.replace("_", " ")
                 layer = self._difference_layer(
-                    first_layer, compared_name, common, left, right, spec["id_field"], spec["value_field"]
+                    first_layer, compared_name, pairs, left, right, spec["id_field"], spec["value_field"]
                 )
                 if layer.featureCount() == 0:
-                    self.message(f"{layer_name}: no comparable values were found.", warning=True)
+                    code = "[MESH_NO_COMPARABLE_VALUES] " if match_faces else ""
+                    self.message(f"{layer_name}: {code}no comparable values were found.", warning=True)
                     continue
+                if match_faces and (len(pairs) != len(left) or len(pairs) != len(right)):
+                    self.message(
+                        f"{layer_name}: comparison cropped to matching cells ({len(pairs)} shared). "
+                        f"Cells excluded: {first_group.name()} ({len(left) - len(pairs)}), "
+                        f"{second_group.name()} ({len(right) - len(pairs)}).",
+                        warning=True,
+                    )
                 self._apply_difference_style(layer, spec["breaks"], line_width=spec.get("line_width"))
                 self.project.addMapLayer(layer, False)
                 root.insertLayer(0, layer)
@@ -670,19 +694,34 @@ class DHydroPlugin:
         return values
 
     @staticmethod
-    def _same_mesh_geometry(left, right):
-        if len(left) != len(right):
-            return False
-        if set(left) != set(right):
-            return False
-        for key in left:
-            _, left_geometry = left[key]
-            _, right_geometry = right[key]
-            if left_geometry is None or right_geometry is None:
-                return False
-            if left_geometry.asWkb() != right_geometry.asWkb():
-                return False
-        return True
+    def _mesh_face_pairs(left, right):
+        def bounds(geometry, side, key):
+            if geometry is None or geometry.isEmpty():
+                raise ValueError(f"[MESH_EMPTY_FACE] Cell {key} in the {side} model has no geometry.")
+            box = geometry.boundingBox()
+            return box.xMinimum(), box.yMinimum(), box.xMaximum(), box.yMaximum()
+
+        right_by_bounds = defaultdict(list)
+        for key, (_, geometry) in right.items():
+            right_by_bounds[bounds(geometry, "second", key)].append((key, geometry))
+
+        pairs = []
+        matched_right = set()
+        for key, (_, geometry) in left.items():
+            candidates = right_by_bounds.get(bounds(geometry, "first", key), [])
+            matches = [
+                other_key for other_key, other_geometry in candidates
+                if geometry.equals(other_geometry) or geometry.isGeosEqual(other_geometry)
+            ]
+            if not matches:
+                continue
+            if len(matches) > 1 or matches[0] in matched_right:
+                raise ValueError(f"[MESH_AMBIGUOUS_FACE] Cell {key} in the first model has no unique footprint match.")
+            pairs.append((key, matches[0]))
+            matched_right.add(matches[0])
+        if not pairs:
+            raise ValueError("[MESH_NO_SHARED_FACES] No cells have the same footprint in both meshes.")
+        return pairs
 
     @staticmethod
     def _memory_geometry(layer):
@@ -692,7 +731,7 @@ class DHydroPlugin:
             2: "Polygon",
         }.get(layer.geometryType(), "NoGeometry")
 
-    def _difference_layer(self, source, compared_name, keys, left, right, id_field, value_field):
+    def _difference_layer(self, source, compared_name, pairs, left, right, id_field, value_field):
         crs = source.crs().authid() or source.crs().toWkt()
         layer = QgsVectorLayer(f"{self._memory_geometry(source)}?crs={crs}",
                                compared_name, "memory")
@@ -701,9 +740,9 @@ class DHydroPlugin:
         provider.addAttributes([QgsField(id_field, key_type), QgsField(_DIFFERENCE_FIELD, QVariant.Double)])
         layer.updateFields()
         rows = []
-        for key in keys:
+        for key, right_key in pairs:
             left_value, geometry = left[key]
-            right_value, _ = right[key]
+            right_value, _ = right[right_key]
             if QgsVariantUtils.isNull(left_value) or QgsVariantUtils.isNull(right_value):
                 continue
             feature = QgsFeature(layer.fields())

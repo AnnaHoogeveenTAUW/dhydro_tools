@@ -1,0 +1,87 @@
+import unittest
+from unittest.mock import Mock, call
+
+from qgis.core import QgsApplication, QgsFeature, QgsGeometry, QgsProject, QgsVectorLayer
+
+from dhydro_qgis.plugin import DHydroPlugin
+
+
+_RESULT = "fou_maximum_waterdepth_2d_faces"
+_CELL = "POLYGON ((0 0, 1 0, 1 1, 0 1, 0 0))"
+_REVERSED_CELL = "POLYGON ((1 1, 1 0, 0 0, 0 1, 1 1))"
+_PARTIAL_CELL = "POLYGON ((0.5 0, 1.5 0, 1.5 1, 0.5 1, 0.5 0))"
+_ADJACENT_CELL = "POLYGON ((1 0, 2 0, 2 1, 1 1, 1 0))"
+
+
+class MeshComparisonTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QgsApplication.instance() or QgsApplication([], False)
+        cls.app.initQgis()
+
+    def setUp(self):
+        self.project = QgsProject.instance()
+        self.addCleanup(self.project.clear)
+        root = self.project.layerTreeRoot()
+        self.plugin = DHydroPlugin.__new__(DHydroPlugin)
+        self.plugin.project = self.project
+        dialog = self.plugin.compare_models_dialog = Mock()
+        dialog.selected_groups.return_value = root.addGroup("Old"), root.addGroup("New")
+        dialog.selected_layers.return_value = [_RESULT]
+        self.plugin.message = Mock()
+
+    def _face_layer(self, rows, crs="EPSG:28992"):
+        layer = QgsVectorLayer(f"Polygon?crs={crs}&field=source_index:integer&field=max_waterdepth_m:double",
+                               _RESULT, "memory")
+        features = []
+        for key, value, wkt in rows:
+            feature = QgsFeature(layer.fields())
+            feature.setAttributes([key, value])
+            feature.setGeometry(QgsGeometry.fromWkt(wkt))
+            features.append(feature)
+        self.assertTrue(layer.dataProvider().addFeatures(features)[0])
+        return layer
+
+    def _compare(self, left, right):
+        self.plugin._comparison_layer = Mock(side_effect=[left, right])
+        self.plugin._compare_models()
+        return self.project.layerTreeRoot().findGroup("comparison_Old_New").findLayers()
+
+    def test_partial_match_pairs_renumbered_faces_and_warns(self):
+        left = self._face_layer([(0, 10, _CELL), (1, 100, _ADJACENT_CELL)])
+        right = self._face_layer([(0, 99, _PARTIAL_CELL), (2, 4, _REVERSED_CELL)])
+        node, = self._compare(left, right)
+        feature, = node.layer().getFeatures()
+        self.assertEqual((feature["source_index"], feature["difference"]), (0, 6))
+        self.assertTrue(feature.geometry().equals(QgsGeometry.fromWkt(_CELL)))
+        self.assertEqual((left.featureCount(), right.featureCount()), (2, 2))
+        self.plugin.message.assert_any_call(
+            f"{_RESULT}: comparison cropped to matching cells (1 shared). Cells excluded: Old (1), New (1).",
+            warning=True,
+        )
+
+    def test_complete_match_does_not_warn(self):
+        left = self._face_layer([(0, 10, _CELL)])
+        right = self._face_layer([(0, 4, _CELL)])
+        node, = self._compare(left, right)
+        feature, = node.layer().getFeatures()
+        self.assertEqual(feature["difference"], 6)
+        self.plugin.message.assert_called_once_with("Created 1 comparison layer(s) in comparison_Old_New.")
+
+    def test_mesh_failures_report_reason_codes(self):
+        left = self._face_layer([(0, 10, _CELL)])
+        cases = [
+            ("MESH_NO_SHARED_FACES", [(0, 4, _PARTIAL_CELL)], "EPSG:28992"),
+            ("MESH_AMBIGUOUS_FACE", [(0, 4, _CELL), (1, 5, _REVERSED_CELL)], "EPSG:28992"),
+            ("MESH_CRS_MISMATCH", [(0, 4, _CELL)], "EPSG:3857"),
+            ("MESH_EMPTY_FACE", [(0, 4, "POLYGON EMPTY")], "EPSG:28992"),
+            ("MESH_NO_COMPARABLE_VALUES", [(0, None, _CELL)], "EPSG:28992"),
+        ]
+        for code, rows, crs in cases:
+            with self.subTest(code=code):
+                self.plugin.message.reset_mock()
+                self.assertEqual(self._compare(left, self._face_layer(rows, crs)), [])
+                warning, summary = self.plugin.message.call_args_list
+                self.assertIn(f"[{code}]", warning.args[0])
+                self.assertTrue(warning.kwargs["warning"])
+                self.assertEqual(summary, call("No comparison layers were created.", warning=True))

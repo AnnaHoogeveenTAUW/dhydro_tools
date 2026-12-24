@@ -76,14 +76,19 @@ multiple result layers in one comparison run.
 Available comparisons:
 
 - `fou_maximum_velocity_1d_nodes` by `element_id`
-- `fou_maximum_velocity_2d_faces` by `source_index` after matching 2D mesh geometry
-- `fou_maximum_waterdepth_2d_faces` by `source_index` after matching 2D mesh geometry
+- `fou_maximum_velocity_2d_faces` by matching cell footprints
+- `fou_maximum_waterdepth_2d_faces` by matching cell footprints
 - `his_maximum_velocity_observation_points` by `station_id`
 - `his_maximum_velocity_structures` by `structure_id`
 
-Only IDs present in both layers are exported to the comparison layer.
-For 2D face comparisons, subtraction is skipped and a warning is shown when
-the meshes do not have the same geometry.
+For non-mesh layers, only IDs present in both layers are compared.
+For 2D meshes in the same CRS, cells are paired one-to-one by identical
+footprints, even if they have different cell IDs. The output keeps the first
+model's `source_index`. If only some cells match, the comparison includes
+only those whole cells and warns how many cells were excluded from each
+model. It does not modify the source meshes, clip individual cells, or
+interpolate results. If a mesh layer cannot be compared, its warning includes
+a reason code, such as `MESH_NO_SHARED_FACES` or `MESH_CRS_MISMATCH`.
 The plugin writes the scratch comparison layer to a top-level group named
 `comparison_<model_1>_<model_2>` and keeps the compared layer name
 (for example `fou maximum velocity 1d nodes`).
